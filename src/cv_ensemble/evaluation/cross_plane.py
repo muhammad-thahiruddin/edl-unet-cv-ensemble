@@ -1,0 +1,137 @@
+"""Cross-plane generalization evaluation.
+
+Ported from the notebook (cell 30: `evaluate_cross_plane`), with a real
+fix rather than a cosmetic one (refactor plan §2 items #6 & #7):
+
+  - The original trained a SINGLE model per source plane on an ad-hoc
+    80/20 split (built through three redundant, confusing re-assignments
+    of a "fold" column that happened to end up correct but was fragile).
+    That gave one Dice number per source->target cell with no variance
+    estimate, at a much lower rigor level than the main 5-fold ensemble
+    pipeline.
+  - This version reuses `data.splits.create_stratified_folds` (stratified
+    by tumor_type, since plane is already fixed per source) to train an
+    N-FOLD set of models per source plane (default 3, configurable via
+    `cross_plane_n_folds` / function argument since each per-plane subset
+    is smaller than the full training set), and reports
+    mean +/- SD Dice across those folds for every source->target cell.
+"""
+from __future__ import annotations
+
+import os
+from typing import Dict
+
+import numpy as np
+import pandas as pd
+import torch
+from torch.utils.data import DataLoader
+
+from ..data.dataset import BRISCDataset
+from ..data.splits import create_stratified_folds
+from ..data.transforms import get_val_transforms
+from ..inference.ensemble import infer_single_best, load_fold_model
+from ..metrics.segmentation import pooled_metrics
+from ..training.trainer import train_fold
+from .in_distribution import _load_targets
+
+
+def evaluate_cross_plane(
+    cfg: dict,
+    train_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    device: torch.device,
+    n_folds_cross: int | None = None,
+    logger=None,
+) -> Dict[str, Dict[str, dict]]:
+    """
+    Cross-plane generalization evaluation.
+    For each source plane: train an n_folds_cross-fold set of models on
+    that plane's training data only, evaluate every fold's model on every
+    target plane's full test set, and report mean +/- SD Dice per cell.
+    """
+    log = logger.info if logger is not None else print
+    n_folds_cross = n_folds_cross or cfg.get("cross_plane_n_folds", 3)
+
+    log("\n" + "=" * 60)
+    log("  CROSS-PLANE GENERALIZATION EVALUATION")
+    log("=" * 60)
+
+    planes = sorted(train_df["plane"].unique())
+    cross_results: Dict[str, Dict[str, dict]] = {}
+
+    for source_plane in planes:
+        log(f"\n  -- Source plane: {source_plane.upper()} --")
+
+        df_source = train_df[train_df["plane"] == source_plane].copy()
+        log(f"  Training samples: {len(df_source)} (n_folds_cross={n_folds_cross})")
+
+        df_source_folds, _ = create_stratified_folds(
+            df_source, n_folds=n_folds_cross, seed=cfg["seed"], logger=logger,
+        )
+
+        cp_cfg = {
+            **cfg,
+            "save_dir": os.path.join(cfg["save_dir"], f"cross_{source_plane}"),
+        }
+        os.makedirs(cp_cfg["save_dir"], exist_ok=True)
+
+        per_target_dice: Dict[str, list] = {tp: [] for tp in planes}
+        per_target_vacuity: Dict[str, list] = {tp: [] for tp in planes}
+
+        for fold_idx in range(n_folds_cross):
+            train_fold(fold_idx, df_source_folds, cp_cfg, device, logger)
+            model = load_fold_model(cp_cfg, fold_idx, device)
+
+            for target_plane in planes:
+                df_test_plane = test_df[test_df["plane"] == target_plane]
+                if len(df_test_plane) == 0:
+                    continue
+
+                test_ds = BRISCDataset(df_test_plane, get_val_transforms(cfg["img_size"]))
+                test_loader = DataLoader(
+                    test_ds, batch_size=cfg["batch_size"], shuffle=False,
+                    num_workers=cfg["num_workers"],
+                )
+                preds, _probs, uncs = infer_single_best(model, test_loader, device)
+                tgts = _load_targets(df_test_plane, cfg["img_size"])
+                metrics = pooled_metrics(preds, tgts)
+
+                per_target_dice[target_plane].append(metrics["dice"])
+                per_target_vacuity[target_plane].append(float(uncs.mean()))
+
+                marker = "*" if source_plane == target_plane else " "
+                log(
+                    f"    {marker} fold {fold_idx} {source_plane}->{target_plane}: "
+                    f"Dice={metrics['dice']:.4f}"
+                )
+
+            del model
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        cross_results[source_plane] = {}
+        for target_plane in planes:
+            dices = np.array(per_target_dice[target_plane])
+            if len(dices) == 0:
+                continue
+            cross_results[source_plane][target_plane] = {
+                "dice_mean": float(dices.mean()),
+                "dice_std": float(dices.std()),
+                "n_folds": int(len(dices)),
+                "mean_vacuity": float(np.mean(per_target_vacuity[target_plane])),
+            }
+
+    log("\n  Cross-Plane Dice Matrix (mean +/- SD across folds):")
+    matrix_data = {}
+    for sp in planes:
+        matrix_data[f"train_{sp}"] = {
+            f"test_{tp}": (
+                f"{cross_results[sp][tp]['dice_mean']:.4f}"
+                f"+/-{cross_results[sp][tp]['dice_std']:.4f}"
+            )
+            for tp in planes if tp in cross_results.get(sp, {})
+        }
+    matrix_df = pd.DataFrame(matrix_data).T
+    log(matrix_df.to_string())
+
+    return cross_results

@@ -1,0 +1,8 @@
+Placeholder so an empty data/ directory is tracked by git even though its
+contents are gitignored (datasets are never committed -- see .gitignore).
+
+Kaggle: mount the BRISC2025 dataset as a Kaggle Dataset input instead;
+        it will appear under /kaggle/input/..., not here.
+Colab:  download/mount into this folder at runtime (see
+        notebooks/colab_runner.ipynb) -- it will not persist across
+        sessions unless you also mount Google Drive.

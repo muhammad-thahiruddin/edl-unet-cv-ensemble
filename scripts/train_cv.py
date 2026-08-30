@@ -1,0 +1,110 @@
+#!/usr/bin/env python
+"""Generic CV-training entrypoint.
+
+Usage:
+    python scripts/train_cv.py --config configs/base.yaml
+    python scripts/train_cv.py --config configs/baseline_softmax_unet.yaml
+    python scripts/train_cv.py --config configs/ablation_dice_only.yaml
+
+    # Fast smoke test on a data subset (n_folds/epochs/patience auto-capped,
+    # run_name suffixed '_smoke' so it never collides with a full run):
+    python scripts/train_cv.py --config configs/base.yaml --debug-subset 200
+
+Works for the full EDL model, the non-EDL baseline (§5.1), and every
+ablation variant (§5.2) -- `cfg["architecture"]` and the loss weights in
+the chosen YAML decide what actually gets trained; this script itself has
+no branching for that.
+
+Replaces the notebook's manual "uncomment the cell you want to run"
+workflow (cell 40) with a single reproducible command per run, and writes
+a run manifest (config + leakage-check + final CV summary) to
+outputs/runs/<run_name>/manifest.json so nothing is lost if a notebook's
+outputs get cleared later (see refactor plan §2 item #1 -- the original
+problem that started this whole refactor).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+# Allow running directly from a checkout without `pip install -e .` first.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import torch
+
+from cv_ensemble.config import load_config, cap_config_for_debug
+from cv_ensemble.data.parsing import build_dataset_df
+from cv_ensemble.data.splits import create_stratified_folds, check_potential_leakage, make_debug_subset
+from cv_ensemble.training.trainer import run_cv_training
+from cv_ensemble.utils.logging import get_logger
+from cv_ensemble.utils.manifest import write_manifest
+from cv_ensemble.utils.seeding import seed_everything
+from cv_ensemble.viz.training_curves import plot_training_history
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True, help="Path to a YAML config file.")
+    parser.add_argument(
+        "--debug-subset", type=int, default=None, metavar="N",
+        help="If set, subsample training data to ~N rows and cap n_folds/epochs/"
+             "early_stop_patience for a fast smoke test (run_name gets '_smoke' "
+             "appended so it never overwrites a full run's outputs).",
+    )
+    args = parser.parse_args()
+
+    cfg = load_config(args.config)
+    if args.debug_subset:
+        cfg = cap_config_for_debug(cfg)
+    seed_everything(cfg["seed"])
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    os.makedirs(cfg["save_dir"], exist_ok=True)
+    logger = get_logger(cfg["run_name"], log_dir=os.path.join(cfg["save_dir"], "logs"))
+    logger.info(f"Run: {cfg['run_name']} | Device: {device} | Architecture: {cfg['architecture']}")
+    if args.debug_subset:
+        logger.info(
+            f"DEBUG SUBSET MODE: ~{args.debug_subset} rows, "
+            f"n_folds={cfg['n_folds']} epochs={cfg['epochs']} "
+            f"patience={cfg['early_stop_patience']} -- fast error-check only, NOT a real result."
+        )
+
+    logger.info("-- Training Data --")
+    train_df = build_dataset_df(cfg["train_img_dir"], cfg["train_mask_dir"], logger)
+    if args.debug_subset:
+        train_df = make_debug_subset(
+            train_df, args.debug_subset, cfg["seed"], min_per_group=cfg["n_folds"], logger=logger,
+        )
+    logger.info(f"  Tumor types: {dict(train_df['tumor_type'].value_counts())}")
+    logger.info(f"  Planes:      {dict(train_df['plane'].value_counts())}")
+
+    train_df_folds, excluded_df = create_stratified_folds(
+        train_df, cfg["n_folds"], cfg["seed"], cfg["exclude_tumor_types"], logger,
+    )
+    leakage_check = check_potential_leakage(train_df_folds)
+    logger.info(f"  Leakage check: {leakage_check['n_unique_sample_id']} unique sample_id "
+                f"/ {leakage_check['n_rows']} rows "
+                f"({leakage_check.get('n_duplicate_sample_ids', 0)} duplicated)")
+
+    cv_results = run_cv_training(cfg, train_df_folds, device, logger)
+    plot_training_history(cfg, logger)
+
+    write_manifest(
+        run_dir=cfg["save_dir"],
+        config=cfg,
+        results={
+            "cv_summary": cv_results.to_dict(orient="records"),
+            "mean_dice": float(cv_results["dice"].mean()),
+            "std_dice": float(cv_results["dice"].std()),
+            "mean_iou": float(cv_results["iou"].mean()),
+            "std_iou": float(cv_results["iou"].std()),
+        },
+        extra={"leakage_check": leakage_check, "n_excluded_ood_samples": len(excluded_df)},
+    )
+    logger.info(f"Done. Manifest + checkpoints + history CSVs written under {cfg['save_dir']}")
+
+
+if __name__ == "__main__":
+    main()

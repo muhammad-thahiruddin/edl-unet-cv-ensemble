@@ -1,0 +1,92 @@
+# ---------------------------------------------------------------------
+# Byte-compiled / cache
+# ---------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# ---------------------------------------------------------------------
+# Packaging / build
+# ---------------------------------------------------------------------
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# ---------------------------------------------------------------------
+# Virtual environments
+# ---------------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+
+# ---------------------------------------------------------------------
+# Secrets -- NEVER commit tokens/keys. Kaggle/Colab secrets live outside
+# the repo (see docs/github_kaggle_colab_setup.md); this is a backstop
+# in case anyone ever pastes a token into a local .env by habit.
+# ---------------------------------------------------------------------
+.env
+*.token
+*_token.txt
+
+# ---------------------------------------------------------------------
+# Jupyter
+# ---------------------------------------------------------------------
+.ipynb_checkpoints/
+
+# ---------------------------------------------------------------------
+# pytest / coverage
+# ---------------------------------------------------------------------
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ---------------------------------------------------------------------
+# OS / editor cruft
+# ---------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# ---------------------------------------------------------------------
+# Datasets -- never commit raw data (size + licensing). Each environment
+# (Kaggle input mount, Colab download, local copy) provides its own.
+# ---------------------------------------------------------------------
+data/*
+!data/.gitkeep
+
+# ---------------------------------------------------------------------
+# Training artefacts -- deliberately GRANULAR, not a blanket
+# "ignore outputs/" rule:
+#
+#   EXCLUDED (large, regenerable by re-running training):
+#     - model checkpoints (*.pth, *.pt, *.ckpt)
+#     - zip/tar archives of results
+#
+#   KEPT (small, and this is what makes cross-environment work possible:
+#   train on Kaggle -> commit -> `git pull` on your laptop -> run
+#   scripts/generate_report_tables.py locally without re-training):
+#     - manifest.json / evaluation_manifest.json
+#     - fold_*_history.csv
+#     - *.png figures
+#     - logs/*.log
+# ---------------------------------------------------------------------
+*.pth
+*.pt
+*.ckpt
+*.zip
+*.tar
+*.tar.gz
+
+# ---------------------------------------------------------------------
+# article/generated_tables.md IS committed on purpose (it's the
+# single-source-of-truth output of scripts/generate_report_tables.py --
+# reviewing its diffs over time is useful).
+# ---------------------------------------------------------------------
+
+docs/
+article/
+outputs/

@@ -1,0 +1,6 @@
+# Ablation 3/3: full model = base.yaml (kept separate for a clear, explicit
+# "ablation grid" listing rather than implying the main run is a special case).
+extends: "base.yaml"
+run_name: "ablation_full_edl"
+paths:
+  save_dir: "outputs/runs/${run_name}"

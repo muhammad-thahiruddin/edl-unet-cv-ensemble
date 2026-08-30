@@ -1,0 +1,38 @@
+#!/usr/bin/env python
+"""Convenience wrapper: train the non-EDL baseline (refactor plan §5.1).
+
+Equivalent to:
+    python scripts/train_cv.py --config configs/baseline_softmax_unet.yaml
+
+Exists as its own script because "train the baseline" is a distinct,
+named step in the refactor plan's Definition-of-Done checklist, and a
+dedicated command is easier for a co-author to run than remembering which
+YAML file corresponds to "the control condition".
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+CONFIG = Path(__file__).resolve().parents[1] / "configs" / "baseline_softmax_unet.yaml"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--debug-subset", type=int, default=None, metavar="N",
+        help="Passed straight through to train_cv.py for a fast smoke test.",
+    )
+    args = parser.parse_args()
+
+    cmd = [sys.executable, str(Path(__file__).with_name("train_cv.py")), "--config", str(CONFIG)]
+    if args.debug_subset:
+        cmd += ["--debug-subset", str(args.debug_subset)]
+
+    subprocess.run(cmd, check=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,10 @@
+# Ablation 2/3: Dice + Digamma (Type-II MLE), KL regularizer switched off.
+extends: "base.yaml"
+run_name: "ablation_dice_digamma"
+loss:
+  dice_weight: 1.0
+  digamma_weight: 1.0
+  kl_weight: 0.0
+  kl_anneal_epochs: 10
+paths:
+  save_dir: "outputs/runs/${run_name}"

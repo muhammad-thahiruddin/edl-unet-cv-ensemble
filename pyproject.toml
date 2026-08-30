@@ -1,0 +1,29 @@
+[project]
+name = "cv_ensemble"
+version = "0.1.0"
+description = "EDL U-Net + CV-ensemble brain tumor segmentation with dual uncertainty quantification (BRISC2025)"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.1",
+    "segmentation-models-pytorch>=0.3.3",
+    "timm>=0.9.12",
+    "albumentations>=1.4",
+    "opencv-python-headless>=4.8",
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "scipy>=1.11",
+    "scikit-learn>=1.3",
+    "matplotlib>=3.7",
+    "pyyaml>=6.0",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4", "pytest-cov>=4.1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
