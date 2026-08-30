@@ -28,9 +28,12 @@ def visualize_predictions(
 
     models = load_all_fold_models(cfg, device, logger)
 
-    sample_df = test_df.groupby(["tumor_type", "plane"]).apply(
-        lambda x: x.sample(min(1, len(x)), random_state=cfg["seed"])
-    ).reset_index(drop=True).head(n_samples)
+    sample_df = (
+        test_df.groupby(["tumor_type", "plane"])
+        .sample(n=1, random_state=cfg["seed"])
+        .reset_index(drop=True)
+        .head(n_samples)
+    )
 
     test_ds = BRISCDataset(sample_df, get_val_transforms(cfg["img_size"]))
     test_loader = DataLoader(test_ds, batch_size=n_samples, shuffle=False)

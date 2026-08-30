@@ -81,6 +81,11 @@ def _table_baseline_ablation(runs: dict) -> str:
         "ablation_full_edl": "Dice + Digamma + KL (full EDL)",
         "full_edl": "Dice + Digamma + KL (full EDL)",
         "baseline_softmax_unet": "Baseline (non-EDL, softmax U-Net)",
+        "ablation_dice_only_smoke": "Dice only [smoke]",
+        "ablation_dice_digamma_smoke": "Dice + Digamma [smoke]",
+        "ablation_full_edl_smoke": "Dice + Digamma + KL (full EDL) [smoke]",
+        "full_edl_smoke": "Dice + Digamma + KL (full EDL) [smoke]",
+        "baseline_softmax_unet_smoke": "Baseline (non-EDL, softmax U-Net) [smoke]",
     }
     lines = ["| Variant | Mean Dice +/- SD | Mean IoU +/- SD |", "|---|---|---|"]
     found_any = False
@@ -238,7 +243,11 @@ def main():
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     runs = _find_runs(runs_dir)
-    main_run_name = args.main_run or ("full_edl" if "full_edl" in runs else next(iter(runs), None))
+    main_run_name = args.main_run or (
+        "full_edl" if "full_edl" in runs else (
+            "full_edl_smoke" if "full_edl_smoke" in runs else next(iter(runs), None)
+        )
+    )
     main_run = runs.get(main_run_name, {}) if main_run_name else {}
 
     sections = [
