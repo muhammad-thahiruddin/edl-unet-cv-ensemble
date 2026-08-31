@@ -25,11 +25,22 @@ def main():
         "--debug-subset", type=int, default=None, metavar="N",
         help="Passed straight through to train_cv.py for a fast smoke test.",
     )
+    parser.add_argument(
+        "--log-level", choices=["minimal", "normal", "full"], default="normal",
+        help="Passed straight through to train_cv.py.",
+    )
+    parser.add_argument(
+        "--cache-in-ram", action="store_true",
+        help="Passed straight through to train_cv.py.",
+    )
     args = parser.parse_args()
 
     cmd = [sys.executable, str(Path(__file__).with_name("train_cv.py")), "--config", str(CONFIG)]
     if args.debug_subset:
         cmd += ["--debug-subset", str(args.debug_subset)]
+    cmd += ["--log-level", args.log_level]
+    if args.cache_in_ram:
+        cmd += ["--cache-in-ram"]
 
     subprocess.run(cmd, check=True)
 

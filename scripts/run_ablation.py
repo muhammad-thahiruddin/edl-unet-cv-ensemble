@@ -34,6 +34,16 @@ def main():
         "--debug-subset", type=int, default=None, metavar="N",
         help="Passed straight through to train_cv.py for each ablation config -- fast smoke test.",
     )
+    parser.add_argument(
+        "--log-level", choices=["minimal", "normal", "full"], default="normal",
+        help="Passed straight through to train_cv.py for each ablation config.",
+    )
+    parser.add_argument(
+        "--cache-in-ram", action="store_true",
+        help="Passed straight through to train_cv.py for each ablation config. Each "
+             "ablation config gets its OWN cache (they're separate train_cv.py "
+             "subprocesses) -- not shared across the three ablation runs.",
+    )
     args = parser.parse_args()
 
     configs = ABLATION_CONFIGS[:-1] if args.skip_full else ABLATION_CONFIGS
@@ -45,6 +55,9 @@ def main():
                "--config", str(config_path)]
         if args.debug_subset:
             cmd += ["--debug-subset", str(args.debug_subset)]
+        cmd += ["--log-level", args.log_level]
+        if args.cache_in_ram:
+            cmd += ["--cache-in-ram"]
         subprocess.run(cmd, check=True)
 
 

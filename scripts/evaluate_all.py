@@ -10,6 +10,13 @@ Usage:
     # run_name/save_dir line up with whatever train_cv.py wrote):
     python scripts/evaluate_all.py --config configs/base.yaml --debug-subset 200 --skip-cross-plane
 
+    # Console verbosity (file log always gets full detail regardless):
+    python scripts/evaluate_all.py --config configs/base.yaml --log-level minimal
+
+    # Cache all train+test images in RAM once, reused across ID/cross-plane/
+    # OOD/calibration instead of each re-reading from disk:
+    python scripts/evaluate_all.py --config configs/base.yaml --cache-in-ram
+
 This directly replaces the notebook's `run_full_pipeline` (cell 38) /
 manual step-by-step cells (cell 40) -- and, critically, unlike those cells,
 guarantees a JSON record of every number survives even if someone later
@@ -28,15 +35,18 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import numpy as np
+import pandas as pd
 import torch
 
 from cv_ensemble.config import load_config, cap_config_for_debug
+from cv_ensemble.data.dataset import build_image_cache
 from cv_ensemble.data.parsing import build_dataset_df
 from cv_ensemble.data.splits import create_stratified_folds, make_debug_subset
 from cv_ensemble.evaluation.calibration_eval import evaluate_calibration
 from cv_ensemble.evaluation.cross_plane import evaluate_cross_plane
 from cv_ensemble.evaluation.in_distribution import evaluate_id
 from cv_ensemble.evaluation.ood import evaluate_ood
+from cv_ensemble.utils.dataloader import warn_cache_in_ram_with_workers
 from cv_ensemble.utils.logging import get_logger
 from cv_ensemble.utils.manifest import write_manifest
 from cv_ensemble.utils.seeding import seed_everything
@@ -75,6 +85,17 @@ def main():
              "subsamples train/test data and caps n_folds/cross_plane_n_folds the same "
              "way cap_config_for_debug does in train_cv.py, so run_name/save_dir line up.",
     )
+    parser.add_argument(
+        "--log-level", choices=["minimal", "normal", "full"], default="normal",
+        help="Console verbosity: minimal=headline numbers only, normal=+per-condition "
+             "summaries (default), full=+every rejection-curve row and cross-plane cell. "
+             "The log FILE under outputs/runs/<run_name>/logs/ always records full detail.",
+    )
+    parser.add_argument(
+        "--cache-in-ram", action="store_true",
+        help="Decode+resize every train+test image once into RAM, shared across ID/"
+             "cross-plane/OOD/calibration instead of each re-reading from disk.",
+    )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -85,14 +106,14 @@ def main():
 
     logger = get_logger(
         f"{cfg['run_name']}_eval", log_dir=os.path.join(cfg["save_dir"], "logs"),
-        filename="evaluate_all.log",
+        filename="evaluate_all.log", verbosity=args.log_level,
     )
-    logger.info(f"Evaluating run: {cfg['run_name']} | Device: {device}")
+    logger.essential(f"Evaluating run: {cfg['run_name']} | Device: {device}")
 
     train_df = build_dataset_df(cfg["train_img_dir"], cfg["train_mask_dir"], logger)
     test_df = build_dataset_df(cfg["test_img_dir"], cfg["test_mask_dir"], logger)
     if args.debug_subset:
-        logger.info(f"DEBUG SUBSET MODE: ~{args.debug_subset} rows -- fast error-check only, NOT a real result.")
+        logger.essential(f"DEBUG SUBSET MODE: ~{args.debug_subset} rows -- fast error-check only, NOT a real result.")
         train_df = make_debug_subset(
             train_df, args.debug_subset, cfg["seed"], min_per_group=cfg["n_folds"], logger=logger,
         )
@@ -103,19 +124,31 @@ def main():
         train_df, cfg["n_folds"], cfg["seed"], cfg["exclude_tumor_types"], logger,
     )
 
+    image_cache = None
+    if args.cache_in_ram:
+        combined_df = pd.concat([train_df, test_df], ignore_index=True)
+        image_cache = build_image_cache(combined_df, cfg["img_size"], logger)
+    warn_cache_in_ram_with_workers(args.cache_in_ram, cfg, logger)
+
     all_results: dict = {}
 
-    id_results, id_preds, id_u_edl, id_u_ens, id_targets = evaluate_id(cfg, test_df, device, logger)
+    id_results, id_preds, id_u_edl, id_u_ens, id_targets = evaluate_id(
+        cfg, test_df, device, logger, image_cache=image_cache,
+    )
     all_results["in_distribution"] = id_results
 
     if not args.skip_cross_plane:
-        cross_results = evaluate_cross_plane(cfg, train_df_folds, test_df, device, logger=logger)
+        cross_results = evaluate_cross_plane(
+            cfg, train_df_folds, test_df, device, logger=logger, image_cache=image_cache,
+        )
         all_results["cross_plane"] = cross_results
 
-    ood_results = evaluate_ood(cfg, train_df_folds, test_df, excluded_df, device, logger=logger)
+    ood_results = evaluate_ood(
+        cfg, train_df_folds, test_df, excluded_df, device, logger=logger, image_cache=image_cache,
+    )
     all_results["ood"] = ood_results
 
-    cal_results = evaluate_calibration(cfg, test_df, device, logger)
+    cal_results = evaluate_calibration(cfg, test_df, device, logger, image_cache=image_cache)
     all_results["calibration"] = cal_results
 
     # -- Figures --
@@ -132,7 +165,7 @@ def main():
         results=_json_safe(all_results),
         filename="evaluation_manifest.json",
     )
-    logger.info(f"Done. Evaluation manifest written to {manifest_path}")
+    logger.essential(f"Done. Evaluation manifest written to {manifest_path}")
 
 
 if __name__ == "__main__":

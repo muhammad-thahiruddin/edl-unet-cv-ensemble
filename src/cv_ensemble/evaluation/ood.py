@@ -22,13 +22,15 @@ import cv2
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader  # only for the create_noisy_ood_loader type hint
 
 from ..data.dataset import BRISCDataset, NoisyDataset, OODImageDataset
 from ..data.transforms import get_val_transforms
 from ..inference.ensemble import infer_ensemble_on_loader, load_all_fold_models
 from ..metrics.segmentation import pooled_metrics
 from ..metrics.uncertainty import auroc_ood
+from ..utils.dataloader import make_dataloader
+from ..utils.logging import log_at
 from .in_distribution import _load_targets
 
 
@@ -44,10 +46,7 @@ def create_noisy_ood_loader(
     loaders = {}
     for noise_std in noise_levels:
         ds = NoisyDataset(test_df, get_val_transforms(cfg["img_size"]), noise_std)
-        loader = DataLoader(
-            ds, batch_size=cfg["batch_size"], shuffle=False,
-            num_workers=cfg["num_workers"], pin_memory=True,
-        )
+        loader = make_dataloader(ds, cfg, shuffle=False)
         loaders[f"noise_{noise_std:.2f}"] = loader
 
     return loaders
@@ -60,11 +59,10 @@ def _image_mean(arr: np.ndarray) -> np.ndarray:
 
 def _add_auroc(ood_results: dict, condition_name: str, id_u_edl, id_u_ens,
                 cond_u_edl, cond_u_ens, logger=None) -> None:
-    log = logger.info if logger is not None else print
     auroc_edl = auroc_ood(_image_mean(id_u_edl), _image_mean(cond_u_edl))
     auroc_ens = auroc_ood(_image_mean(id_u_ens), _image_mean(cond_u_ens))
     ood_results[condition_name]["auroc"] = {"u_edl": auroc_edl, "u_ens": auroc_ens}
-    log(
+    log_at(logger, "info",
         f"    AUROC-OOD ({condition_name}): "
         f"U_EDL={auroc_edl['auroc']:.4f} | U_Ens={auroc_ens['auroc']:.4f}"
     )
@@ -73,30 +71,34 @@ def _add_auroc(ood_results: dict, condition_name: str, id_u_edl, id_u_ens,
 def evaluate_ood(
     cfg: dict, train_df_folds: pd.DataFrame, test_df: pd.DataFrame,
     excluded_df: pd.DataFrame, device: torch.device, logger=None,
+    image_cache: dict | None = None,
 ):
     """
     Out-of-Distribution evaluation with three fallback strategies, plus
     a formal AUROC-OOD score per condition (refactor plan §5.5).
-    """
-    log = logger.info if logger is not None else print
 
-    log("\n" + "=" * 60)
-    log("  OUT-OF-DISTRIBUTION (OOD) EVALUATION")
-    log("=" * 60)
+    `image_cache`: optional dict from `data.dataset.build_image_cache`.
+    Applied to the ID baseline (`test_df`) and the excluded-tumor-type OOD
+    set (`excluded_df`, since it's just a filtered subset of the same
+    original train_df pool the cache would normally be built from) --
+    deliberately NOT applied to `NoisyDataset` (noise is added at native
+    resolution, a real modelling choice) or `OODImageDataset` (external,
+    one-off images not reused across runs); see data.dataset docstring.
+    """
+    log_at(logger, "essential", "\n" + "=" * 60)
+    log_at(logger, "essential", "  OUT-OF-DISTRIBUTION (OOD) EVALUATION")
+    log_at(logger, "essential", "=" * 60)
 
     models = load_all_fold_models(cfg, device, logger)
 
     # -- ID baseline (test set) --
-    test_ds = BRISCDataset(test_df, get_val_transforms(cfg["img_size"]))
-    test_loader = DataLoader(
-        test_ds, batch_size=cfg["batch_size"], shuffle=False,
-        num_workers=cfg["num_workers"], pin_memory=True,
-    )
+    test_ds = BRISCDataset(test_df, get_val_transforms(cfg["img_size"]), cache=image_cache)
+    test_loader = make_dataloader(test_ds, cfg, shuffle=False)
     id_preds, id_u_edl, id_u_ens, _id_mean_prob = infer_ensemble_on_loader(models, test_loader)
     id_targets = _load_targets(test_df, cfg["img_size"])
     id_metrics = pooled_metrics(id_preds, id_targets)
-    log(f"\n  ID baseline (test set): Dice={id_metrics['dice']:.4f}")
-    log(f"    U_EDL mean={id_u_edl.mean():.4f} | U_Ens mean={id_u_ens.mean():.4f}")
+    log_at(logger, "essential", f"\n  ID baseline (test set): Dice={id_metrics['dice']:.4f}")
+    log_at(logger, "essential", f"    U_EDL mean={id_u_edl.mean():.4f} | U_Ens mean={id_u_ens.mean():.4f}")
 
     ood_results = {"id": {
         "metrics": id_metrics,
@@ -108,21 +110,18 @@ def evaluate_ood(
 
     # -- Strategy 1: Excluded tumor types --
     if len(excluded_df) > 0:
-        log(f"\n  OOD Strategy: Excluded tumor types ({cfg['exclude_tumor_types']})")
-        log(f"    {len(excluded_df)} OOD samples")
+        log_at(logger, "info", f"\n  OOD Strategy: Excluded tumor types ({cfg['exclude_tumor_types']})")
+        log_at(logger, "info", f"    {len(excluded_df)} OOD samples")
 
-        ood_ds = BRISCDataset(excluded_df, get_val_transforms(cfg["img_size"]))
-        ood_loader = DataLoader(
-            ood_ds, batch_size=cfg["batch_size"], shuffle=False,
-            num_workers=cfg["num_workers"], pin_memory=True,
-        )
+        ood_ds = BRISCDataset(excluded_df, get_val_transforms(cfg["img_size"]), cache=image_cache)
+        ood_loader = make_dataloader(ood_ds, cfg, shuffle=False)
         ood_preds, ood_u_edl, ood_u_ens, _mp = infer_ensemble_on_loader(models, ood_loader)
         ood_targets = _load_targets(excluded_df, cfg["img_size"])
         ood_metrics = pooled_metrics(ood_preds, ood_targets)
 
-        log(f"    Dice={ood_metrics['dice']:.4f}")
-        log(f"    U_EDL mean={ood_u_edl.mean():.4f} (vs ID {id_u_edl.mean():.4f})")
-        log(f"    U_Ens mean={ood_u_ens.mean():.4f} (vs ID {id_u_ens.mean():.4f})")
+        log_at(logger, "info", f"    Dice={ood_metrics['dice']:.4f}")
+        log_at(logger, "info", f"    U_EDL mean={ood_u_edl.mean():.4f} (vs ID {id_u_edl.mean():.4f})")
+        log_at(logger, "info", f"    U_Ens mean={ood_u_ens.mean():.4f} (vs ID {id_u_ens.mean():.4f})")
 
         ood_results["excluded_types"] = {
             "metrics": ood_metrics,
@@ -135,7 +134,7 @@ def evaluate_ood(
 
     # -- Strategy 2: External OOD folder --
     elif os.path.isdir(cfg["ood_data_dir"]):
-        log(f"\n  OOD Strategy: External dataset ({cfg['ood_data_dir']})")
+        log_at(logger, "info", f"\n  OOD Strategy: External dataset ({cfg['ood_data_dir']})")
         ood_img_dir = os.path.join(cfg["ood_data_dir"], "images")
         ood_mask_dir = os.path.join(cfg["ood_data_dir"], "masks")
 
@@ -161,15 +160,12 @@ def evaluate_ood(
                 ood_imgs, ood_masks if has_masks else None,
                 get_val_transforms(cfg["img_size"]),
             )
-            ood_loader = DataLoader(
-                ood_ds, batch_size=cfg["batch_size"], shuffle=False,
-                num_workers=cfg["num_workers"], pin_memory=True,
-            )
+            ood_loader = make_dataloader(ood_ds, cfg, shuffle=False)
             ood_preds, ood_u_edl, ood_u_ens, _mp = infer_ensemble_on_loader(models, ood_loader)
 
-            log(f"    {len(ood_imgs)} OOD samples")
-            log(f"    U_EDL mean={ood_u_edl.mean():.4f} (vs ID {id_u_edl.mean():.4f})")
-            log(f"    U_Ens mean={ood_u_ens.mean():.4f} (vs ID {id_u_ens.mean():.4f})")
+            log_at(logger, "info", f"    {len(ood_imgs)} OOD samples")
+            log_at(logger, "info", f"    U_EDL mean={ood_u_edl.mean():.4f} (vs ID {id_u_edl.mean():.4f})")
+            log_at(logger, "info", f"    U_Ens mean={ood_u_ens.mean():.4f} (vs ID {id_u_ens.mean():.4f})")
 
             ood_results["external"] = {
                 "u_edl_mean": float(ood_u_edl.mean()),
@@ -181,14 +177,14 @@ def evaluate_ood(
 
     # -- Strategy 3: Noise-based OOD --
     else:
-        log("\n  OOD Strategy: Synthetic noise (no external data or excluded types)")
+        log_at(logger, "info", "\n  OOD Strategy: Synthetic noise (no external data or excluded types)")
         noise_loaders = create_noisy_ood_loader(test_df, cfg)
 
         for noise_name, noise_loader in noise_loaders.items():
             ood_preds, ood_u_edl, ood_u_ens, _mp = infer_ensemble_on_loader(models, noise_loader)
             ood_metrics = pooled_metrics(ood_preds, id_targets)
 
-            log(
+            log_at(logger, "info",
                 f"    {noise_name}: Dice={ood_metrics['dice']:.4f} | "
                 f"U_EDL={ood_u_edl.mean():.4f} | U_Ens={ood_u_ens.mean():.4f}"
             )
@@ -203,7 +199,7 @@ def evaluate_ood(
             _add_auroc(ood_results, noise_name, id_u_edl, id_u_ens, ood_u_edl, ood_u_ens, logger)
 
     # -- Rejection curve --
-    log("\n  Rejection Analysis (ensemble, test set):")
+    log_at(logger, "info", "\n  Rejection Analysis (ensemble, test set):")
     ood_results["id"]["rejection_u_edl"] = _rejection_analysis(
         id_preds, id_targets, id_u_edl, "U_EDL", cfg.get("rejection_thresholds"), logger
     )
@@ -223,11 +219,10 @@ def _rejection_analysis(preds, targets, uncertainty, name, thresholds=None, logg
     list of {threshold, coverage, dice} so results can be embedded in the
     run manifest, not just printed (fixes the "no persisted output"
     problem the original notebook had)."""
-    log = logger.info if logger is not None else print
     if thresholds is None:
         thresholds = [0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9]
 
-    log(f"    {name} rejection curve:")
+    log_at(logger, "info", f"    {name} rejection curve:")
     rows = []
     for thresh_pct in thresholds:
         unc_thresh = np.percentile(uncertainty, (1 - thresh_pct) * 100)
@@ -242,5 +237,5 @@ def _rejection_analysis(preds, targets, uncertainty, name, thresholds=None, logg
         fn = ((kept_preds == 0) & (kept_targets == 1)).sum()
         dice = float((2 * tp) / (2 * tp + fp + fn + 1e-8))
         rows.append({"reject_pct": thresh_pct, "coverage": coverage, "dice": dice})
-        log(f"      Reject {thresh_pct*100:.0f}% -> Coverage {coverage:.2%} | Dice {dice:.4f}")
+        log_at(logger, "debug", f"      Reject {thresh_pct*100:.0f}% -> Coverage {coverage:.2%} | Dice {dice:.4f}")
     return rows

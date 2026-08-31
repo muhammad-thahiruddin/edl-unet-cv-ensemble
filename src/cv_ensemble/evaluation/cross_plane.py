@@ -24,7 +24,6 @@ from typing import Dict
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import DataLoader
 
 from ..data.dataset import BRISCDataset
 from ..data.splits import create_stratified_folds
@@ -32,6 +31,8 @@ from ..data.transforms import get_val_transforms
 from ..inference.ensemble import infer_single_best, load_fold_model
 from ..metrics.segmentation import pooled_metrics
 from ..training.trainer import train_fold
+from ..utils.dataloader import make_dataloader
+from ..utils.logging import log_at
 from .in_distribution import _load_targets
 
 
@@ -42,28 +43,33 @@ def evaluate_cross_plane(
     device: torch.device,
     n_folds_cross: int | None = None,
     logger=None,
+    image_cache: dict | None = None,
 ) -> Dict[str, Dict[str, dict]]:
     """
     Cross-plane generalization evaluation.
     For each source plane: train an n_folds_cross-fold set of models on
     that plane's training data only, evaluate every fold's model on every
     target plane's full test set, and report mean +/- SD Dice per cell.
+
+    `image_cache`: optional dict from `data.dataset.build_image_cache`
+    (built from train_df + test_df combined), passed through to both the
+    per-source-plane training (`train_fold`) and the per-target-plane
+    `BRISCDataset` used for evaluation.
     """
-    log = logger.info if logger is not None else print
     n_folds_cross = n_folds_cross or cfg.get("cross_plane_n_folds", 3)
 
-    log("\n" + "=" * 60)
-    log("  CROSS-PLANE GENERALIZATION EVALUATION")
-    log("=" * 60)
+    log_at(logger, "essential", "\n" + "=" * 60)
+    log_at(logger, "essential", "  CROSS-PLANE GENERALIZATION EVALUATION")
+    log_at(logger, "essential", "=" * 60)
 
     planes = sorted(train_df["plane"].unique())
     cross_results: Dict[str, Dict[str, dict]] = {}
 
     for source_plane in planes:
-        log(f"\n  -- Source plane: {source_plane.upper()} --")
+        log_at(logger, "info", f"\n  -- Source plane: {source_plane.upper()} --")
 
         df_source = train_df[train_df["plane"] == source_plane].copy()
-        log(f"  Training samples: {len(df_source)} (n_folds_cross={n_folds_cross})")
+        log_at(logger, "info", f"  Training samples: {len(df_source)} (n_folds_cross={n_folds_cross})")
 
         df_source_folds, _ = create_stratified_folds(
             df_source, n_folds=n_folds_cross, seed=cfg["seed"], logger=logger,
@@ -79,7 +85,7 @@ def evaluate_cross_plane(
         per_target_vacuity: Dict[str, list] = {tp: [] for tp in planes}
 
         for fold_idx in range(n_folds_cross):
-            train_fold(fold_idx, df_source_folds, cp_cfg, device, logger)
+            train_fold(fold_idx, df_source_folds, cp_cfg, device, logger, image_cache=image_cache)
             model = load_fold_model(cp_cfg, fold_idx, device)
 
             for target_plane in planes:
@@ -87,11 +93,8 @@ def evaluate_cross_plane(
                 if len(df_test_plane) == 0:
                     continue
 
-                test_ds = BRISCDataset(df_test_plane, get_val_transforms(cfg["img_size"]))
-                test_loader = DataLoader(
-                    test_ds, batch_size=cfg["batch_size"], shuffle=False,
-                    num_workers=cfg["num_workers"],
-                )
+                test_ds = BRISCDataset(df_test_plane, get_val_transforms(cfg["img_size"]), cache=image_cache)
+                test_loader = make_dataloader(test_ds, cfg, shuffle=False)
                 preds, _probs, uncs = infer_single_best(model, test_loader, device)
                 tgts = _load_targets(df_test_plane, cfg["img_size"])
                 metrics = pooled_metrics(preds, tgts)
@@ -100,7 +103,7 @@ def evaluate_cross_plane(
                 per_target_vacuity[target_plane].append(float(uncs.mean()))
 
                 marker = "*" if source_plane == target_plane else " "
-                log(
+                log_at(logger, "debug",
                     f"    {marker} fold {fold_idx} {source_plane}->{target_plane}: "
                     f"Dice={metrics['dice']:.4f}"
                 )
@@ -121,7 +124,7 @@ def evaluate_cross_plane(
                 "mean_vacuity": float(np.mean(per_target_vacuity[target_plane])),
             }
 
-    log("\n  Cross-Plane Dice Matrix (mean +/- SD across folds):")
+    log_at(logger, "essential", "\n  Cross-Plane Dice Matrix (mean +/- SD across folds):")
     matrix_data = {}
     for sp in planes:
         matrix_data[f"train_{sp}"] = {
@@ -132,6 +135,6 @@ def evaluate_cross_plane(
             for tp in planes if tp in cross_results.get(sp, {})
         }
     matrix_df = pd.DataFrame(matrix_data).T
-    log(matrix_df.to_string())
+    log_at(logger, "essential", matrix_df.to_string())
 
     return cross_results

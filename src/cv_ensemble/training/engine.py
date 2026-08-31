@@ -53,13 +53,20 @@ def train_one_epoch(
     scaler: GradScaler,
     epoch: int,
     device: torch.device,
+    disable_pbar: bool = False,
 ) -> Dict[str, float]:
-    """Train for one epoch, return average loss components."""
+    """Train for one epoch, return average loss components.
+
+    `disable_pbar`: True in "minimal" verbosity (see utils.logging) --
+    tqdm writes directly to the terminal, bypassing the logging module
+    entirely, so it needs to be silenced explicitly rather than through a
+    logger level.
+    """
     model.train()
     running_losses: Dict[str, float] = {}
     n_batches = 0
 
-    pbar = tqdm(loader, desc=f"  Train Ep {epoch}", leave=False)
+    pbar = tqdm(loader, desc=f"  Train Ep {epoch}", leave=False, disable=disable_pbar)
     for images, masks, _, _ in pbar:
         images = images.to(device, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
@@ -90,6 +97,7 @@ def validate_one_epoch(
     criterion: nn.Module,
     epoch: int,
     device: torch.device,
+    disable_pbar: bool = False,
 ) -> Tuple[Dict[str, float], Dict[str, float]]:
     """Validate for one epoch, return (loss_components, segmentation_metrics)
     as two SEPARATE dicts. Kept separate deliberately -- see
@@ -103,7 +111,7 @@ def validate_one_epoch(
     all_preds = []
     all_targets = []
 
-    for images, masks, _, _ in tqdm(loader, desc=f"  Val   Ep {epoch}", leave=False):
+    for images, masks, _, _ in tqdm(loader, desc=f"  Val   Ep {epoch}", leave=False, disable=disable_pbar):
         images = images.to(device, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
 

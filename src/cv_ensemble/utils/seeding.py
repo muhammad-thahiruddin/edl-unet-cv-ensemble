@@ -21,3 +21,22 @@ def seed_everything(seed: int = 42) -> None:
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+
+
+def seed_worker(worker_id: int) -> None:
+    """DataLoader `worker_init_fn` for deterministic augmentation ordering
+    when `num_workers > 0` (see `utils.dataloader.make_dataloader`).
+
+    Standard PyTorch pattern: PyTorch already assigns each worker process
+    a unique, deterministic base seed derived from the main process's seed
+    + worker id (accessible via `torch.initial_seed()` *inside* the
+    worker) -- this just propagates that into `numpy`/`random` too, since
+    Albumentations augmentation uses those, not `torch`'s RNG directly.
+    Without this, augmentation order with `num_workers > 0` would depend
+    on OS thread-scheduling nondeterminism instead of the configured seed
+    -- this is what makes `num_workers > 0` a defensible choice to report
+    in a manuscript rather than a reproducibility red flag.
+    """
+    worker_seed = torch.initial_seed() % (2**32)
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)

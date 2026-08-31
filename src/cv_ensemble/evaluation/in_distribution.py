@@ -15,7 +15,6 @@ import cv2
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import DataLoader
 
 from ..data.dataset import BRISCDataset
 from ..data.transforms import get_val_transforms
@@ -26,6 +25,8 @@ from ..inference.ensemble import (
     load_fold_model,
 )
 from ..metrics.segmentation import pooled_metrics, per_image_metrics
+from ..utils.dataloader import make_dataloader
+from ..utils.logging import log_at
 from .statistical_tests import paired_bootstrap_test, wilcoxon_test
 
 
@@ -39,24 +40,23 @@ def _load_targets(df: pd.DataFrame, img_size: int) -> np.ndarray:
     ])
 
 
-def evaluate_id(cfg: dict, test_df: pd.DataFrame, device: torch.device, logger=None):
+def evaluate_id(cfg: dict, test_df: pd.DataFrame, device: torch.device, logger=None,
+                 image_cache: dict | None = None):
     """
     In-Distribution evaluation on the provided test set.
     Compares single-best-fold inference against the CV ensemble, with both
     pooled and per-image metrics, plus a significance test on the
     ensemble-vs-single-best difference.
+
+    `image_cache`: optional dict from `data.dataset.build_image_cache`,
+    passed straight through to the internal `BRISCDataset`.
     """
-    log = logger.info if logger is not None else print
+    log_at(logger, "essential", "\n" + "=" * 60)
+    log_at(logger, "essential", "  IN-DISTRIBUTION (ID) EVALUATION")
+    log_at(logger, "essential", "=" * 60)
 
-    log("\n" + "=" * 60)
-    log("  IN-DISTRIBUTION (ID) EVALUATION")
-    log("=" * 60)
-
-    test_ds = BRISCDataset(test_df, get_val_transforms(cfg["img_size"]))
-    test_loader = DataLoader(
-        test_ds, batch_size=cfg["batch_size"], shuffle=False,
-        num_workers=cfg["num_workers"], pin_memory=True,
-    )
+    test_ds = BRISCDataset(test_df, get_val_transforms(cfg["img_size"]), cache=image_cache)
+    test_loader = make_dataloader(test_ds, cfg, shuffle=False)
     targets = _load_targets(test_df, cfg["img_size"])
 
     results: dict = {}
@@ -71,7 +71,7 @@ def evaluate_id(cfg: dict, test_df: pd.DataFrame, device: torch.device, logger=N
             if d > best_dice:
                 best_dice, best_fold = d, fold_idx
 
-    log(f"\n  Single Best Model: Fold {best_fold} (val dice={best_dice:.4f})")
+    log_at(logger, "essential", f"\n  Single Best Model: Fold {best_fold} (val dice={best_dice:.4f})")
     model = load_fold_model(cfg, best_fold, device)
     preds_single, probs_single, unc_single = infer_single_best(model, test_loader, device)
     metrics_single_pooled = pooled_metrics(preds_single, targets)
@@ -81,15 +81,16 @@ def evaluate_id(cfg: dict, test_df: pd.DataFrame, device: torch.device, logger=N
         "per_image_mean": {k: float(v.mean()) for k, v in metrics_single_per_image.items()},
         "per_image_std": {k: float(v.std()) for k, v in metrics_single_per_image.items()},
     }
-    log(f"  -> pooled Dice={metrics_single_pooled['dice']:.4f} | "
-        f"per-image Dice={metrics_single_per_image['dice'].mean():.4f} "
-        f"+/- {metrics_single_per_image['dice'].std():.4f}")
+    log_at(logger, "essential",
+           f"  -> pooled Dice={metrics_single_pooled['dice']:.4f} | "
+           f"per-image Dice={metrics_single_per_image['dice'].mean():.4f} "
+           f"+/- {metrics_single_per_image['dice'].std():.4f}")
     del model
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
     # -- Ensemble --
-    log(f"\n  Ensemble ({cfg['n_folds']}-fold)")
+    log_at(logger, "essential", f"\n  Ensemble ({cfg['n_folds']}-fold)")
     models = load_all_fold_models(cfg, device, logger)
     preds_ens, u_edl, u_ens, mean_prob_ens = infer_ensemble_on_loader(models, test_loader)
     metrics_ens_pooled = pooled_metrics(preds_ens, targets)
@@ -99,9 +100,10 @@ def evaluate_id(cfg: dict, test_df: pd.DataFrame, device: torch.device, logger=N
         "per_image_mean": {k: float(v.mean()) for k, v in metrics_ens_per_image.items()},
         "per_image_std": {k: float(v.std()) for k, v in metrics_ens_per_image.items()},
     }
-    log(f"  -> pooled Dice={metrics_ens_pooled['dice']:.4f} | "
-        f"per-image Dice={metrics_ens_per_image['dice'].mean():.4f} "
-        f"+/- {metrics_ens_per_image['dice'].std():.4f}")
+    log_at(logger, "essential",
+           f"  -> pooled Dice={metrics_ens_pooled['dice']:.4f} | "
+           f"per-image Dice={metrics_ens_per_image['dice'].mean():.4f} "
+           f"+/- {metrics_ens_per_image['dice'].std():.4f}")
 
     # -- Significance test: ensemble vs single-best, on the SAME images --
     bootstrap_res = paired_bootstrap_test(
@@ -115,7 +117,7 @@ def evaluate_id(cfg: dict, test_df: pd.DataFrame, device: torch.device, logger=N
         "bootstrap": bootstrap_res,
         "wilcoxon": wilcoxon_res,
     }
-    log(
+    log_at(logger, "essential",
         f"\n  Ensemble vs Single-Best (per-image Dice): "
         f"mean_diff={bootstrap_res['mean_diff']:.4f} "
         f"95% CI=[{bootstrap_res['ci_lo']:.4f}, {bootstrap_res['ci_hi']:.4f}] "
@@ -127,7 +129,7 @@ def evaluate_id(cfg: dict, test_df: pd.DataFrame, device: torch.device, logger=N
         "single_best": metrics_single_pooled, "ensemble": metrics_ens_pooled,
     }).T
     comp_df.index.name = "method"
-    log(f"\n{comp_df.to_string()}")
+    log_at(logger, "info", f"\n{comp_df.to_string()}")
 
     del models
     if torch.cuda.is_available():

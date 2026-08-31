@@ -10,12 +10,12 @@ import os
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
 
 from ..data.dataset import BRISCDataset
 from ..data.transforms import get_val_transforms
 from ..inference.ensemble import infer_ensemble_edl, load_all_fold_models
 from ..metrics.segmentation import pooled_metrics
+from ..utils.dataloader import make_dataloader
 
 
 def visualize_predictions(
@@ -36,7 +36,7 @@ def visualize_predictions(
     )
 
     test_ds = BRISCDataset(sample_df, get_val_transforms(cfg["img_size"]))
-    test_loader = DataLoader(test_ds, batch_size=n_samples, shuffle=False)
+    test_loader = make_dataloader(test_ds, cfg, shuffle=False, batch_size=n_samples)
 
     images_batch, masks_batch, types_batch, planes_batch = next(iter(test_loader))
     preds, u_edl, u_ens, _mean_prob = infer_ensemble_edl(models, images_batch)
