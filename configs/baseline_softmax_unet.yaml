@@ -1,51 +1,22 @@
 # Baseline non-EDL model: plain softmax U-Net + Dice+BCE loss, same backbone/
 # protocol as base.yaml. Required comparison point -- without this, the claim
 # "EDL adds value" has no control condition (refactor plan §5.1).
+#
+# extends base.yaml so training/data/inference/evaluation settings --
+# including num_workers, batch_size, epochs, data_root, etc. -- always stay
+# in sync with the main config. Only what's genuinely different for the
+# baseline (run_name, architecture, loss) is overridden here. Previously
+# this was a fully standalone config that duplicated every field, which
+# meant changing e.g. num_workers in base.yaml silently did NOT apply here.
+extends: "base.yaml"
 run_name: "baseline_softmax_unet"
 
 model:
-  encoder_name: "tu-pvt_v2_b2"
-  encoder_weights: "imagenet"
-  in_channels: 3
-  num_classes: 2
-  img_size: 256
   architecture: "baseline_unet"
 
 loss:
   dice_weight: 1.0
   bce_weight: 1.0
 
-training:
-  n_folds: 5
-  batch_size: 16
-  epochs: 50
-  lr: 1.0e-4
-  weight_decay: 1.0e-4
-  scheduler: "CosineAnnealingLR"
-  early_stop_patience: 10
-  early_stop_min_delta: 1.0e-4
-  num_workers: 0
-  seed: 42
-
-data:
-  data_root: "/kaggle/input/datasets/briscdataset/brisc2025/brisc2025/segmentation_task"
-  train_img_dir: "${data.data_root}/train/images"
-  train_mask_dir: "${data.data_root}/train/masks"
-  test_img_dir: "${data.data_root}/test/images"
-  test_mask_dir: "${data.data_root}/test/masks"
-  ood_data_dir: "data/ood"
-  exclude_tumor_types: []
-
 paths:
   save_dir: "outputs/runs/${run_name}"
-
-inference:
-  infer_mode: "ensemble"
-
-evaluation:
-  ood_noise_levels: [0.05, 0.10, 0.20, 0.50]
-  rejection_thresholds: [0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9]
-  calibration_n_bins: 15
-  bootstrap_n_iter: 10000
-  bootstrap_seed: 42
-  boundary_band_px: 5
