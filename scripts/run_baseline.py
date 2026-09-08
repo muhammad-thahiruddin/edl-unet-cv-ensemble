@@ -33,6 +33,15 @@ def main():
         "--cache-in-ram", action="store_true",
         help="Passed straight through to train_cv.py.",
     )
+    parser.add_argument(
+        "--gpu", type=int, default=None, metavar="N",
+        help="Passed straight through to train_cv.py -- run the baseline on a specific "
+             "GPU (e.g. to run it alongside another config on a different GPU).",
+    )
+    parser.add_argument(
+        "--parallel-workers-divisor", type=int, default=1, metavar="N",
+        help="Passed straight through to train_cv.py.",
+    )
     args = parser.parse_args()
 
     cmd = [sys.executable, str(Path(__file__).with_name("train_cv.py")), "--config", str(CONFIG)]
@@ -41,6 +50,10 @@ def main():
     cmd += ["--log-level", args.log_level]
     if args.cache_in_ram:
         cmd += ["--cache-in-ram"]
+    if args.gpu is not None:
+        cmd += ["--gpu", str(args.gpu)]
+    if args.parallel_workers_divisor > 1:
+        cmd += ["--parallel-workers-divisor", str(args.parallel_workers_divisor)]
 
     subprocess.run(cmd, check=True)
 

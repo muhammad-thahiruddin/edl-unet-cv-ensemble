@@ -10,6 +10,8 @@ import random
 import numpy as np
 import torch
 
+from .cpu_limits import limit_cpu_threads
+
 
 def seed_everything(seed: int = 42) -> None:
     """Set seed for full reproducibility across random, numpy, and torch."""
@@ -36,7 +38,17 @@ def seed_worker(worker_id: int) -> None:
     on OS thread-scheduling nondeterminism instead of the configured seed
     -- this is what makes `num_workers > 0` a defensible choice to report
     in a manuscript rather than a reproducibility red flag.
+
+    Also caps this worker process to 1 CPU thread for OpenCV/PyTorch (see
+    `utils.cpu_limits.limit_cpu_threads`) -- worker-level parallelism
+    already comes from HOW MANY worker processes there are
+    (`cfg["num_workers"]`), not from each individual worker also being
+    internally multithreaded. This matters most when multiple training
+    processes share one machine's CPU (e.g. Kaggle's dual-T4 sessions,
+    see `--parallel-workers-divisor` in `scripts/train_cv.py`).
     """
     worker_seed = torch.initial_seed() % (2**32)
     np.random.seed(worker_seed)
     random.seed(worker_seed)
+
+    limit_cpu_threads(1)

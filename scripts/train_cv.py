@@ -18,6 +18,16 @@ Usage:
     # 30GB RAM):
     python scripts/train_cv.py --config configs/base.yaml --cache-in-ram
 
+    # Run on a specific GPU (for multi-GPU-in-one-session setups, e.g.
+    # Kaggle's dual-T4 -- run two configs on cuda:0 and cuda:1 at once):
+    python scripts/train_cv.py --config configs/base.yaml --gpu 1
+
+    # Divide num_workers (and this process's CPU thread budget) by N when
+    # N processes are running in parallel on shared CPU, so the combined
+    # worker/thread count across all N doesn't oversubscribe the machine
+    # (see scripts/run_ablation.py --gpus, which sets this automatically):
+    python scripts/train_cv.py --config configs/base.yaml --gpu 0 --parallel-workers-divisor 2
+
 Works for the full EDL model, the non-EDL baseline (§5.1), and every
 ablation variant (§5.2) -- `cfg["architecture"]` and the loss weights in
 the chosen YAML decide what actually gets trained; this script itself has
@@ -33,6 +43,7 @@ problem that started this whole refactor).
 from __future__ import annotations
 
 import argparse
+import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -47,6 +58,7 @@ from cv_ensemble.data.dataset import build_image_cache
 from cv_ensemble.data.parsing import build_dataset_df
 from cv_ensemble.data.splits import create_stratified_folds, check_potential_leakage, make_debug_subset
 from cv_ensemble.training.trainer import run_cv_training
+from cv_ensemble.utils.cpu_limits import limit_cpu_threads
 from cv_ensemble.utils.dataloader import warn_cache_in_ram_with_workers
 from cv_ensemble.utils.logging import get_logger
 from cv_ensemble.utils.manifest import write_manifest
@@ -75,19 +87,47 @@ def main():
              "all 5 folds, instead of every fold's BRISCDataset re-reading from disk. "
              "BRISC2025 at ~4500 images (256x256, uint8) is ~1GB.",
     )
+    parser.add_argument(
+        "--gpu", type=int, default=None, metavar="N",
+        help="CUDA device index (e.g. 0 or 1) -- for running multiple training "
+             "processes on different GPUs in the same multi-GPU session (Kaggle's "
+             "dual-T4). Defaults to cuda:0 (or CPU if unavailable) when not set.",
+    )
+    parser.add_argument(
+        "--parallel-workers-divisor", type=int, default=1, metavar="N",
+        help="Divide cfg['num_workers'] (DataLoader worker COUNT) and this process's "
+             "own CPU thread budget by N. Use this when N training processes are "
+             "running in parallel on shared CPU (e.g. 2 GPUs, 1 process each), so the "
+             "combined worker/thread count across all N processes doesn't oversubscribe "
+             "the machine's CPU cores. scripts/run_ablation.py --gpus sets this for you.",
+    )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
     if args.debug_subset:
         cfg = cap_config_for_debug(cfg)
+    if args.parallel_workers_divisor > 1:
+        cfg["num_workers"] = max(0, cfg["num_workers"] // args.parallel_workers_divisor)
     seed_everything(cfg["seed"])
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    if args.gpu is not None:
+        device = torch.device(f"cuda:{args.gpu}")
+    else:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    cpu_budget = max(1, multiprocessing.cpu_count() // args.parallel_workers_divisor)
+    limit_cpu_threads(cpu_budget)
 
     os.makedirs(cfg["save_dir"], exist_ok=True)
     logger = get_logger(
         cfg["run_name"], log_dir=os.path.join(cfg["save_dir"], "logs"), verbosity=args.log_level,
     )
     logger.essential(f"Run: {cfg['run_name']} | Device: {device} | Architecture: {cfg['architecture']}")
+    if args.parallel_workers_divisor > 1:
+        logger.essential(
+            f"PARALLEL MODE: divisor={args.parallel_workers_divisor} -> "
+            f"num_workers={cfg['num_workers']}, CPU thread budget={cpu_budget}"
+        )
     if args.debug_subset:
         logger.essential(
             f"DEBUG SUBSET MODE: ~{args.debug_subset} rows, "

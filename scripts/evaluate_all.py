@@ -17,6 +17,10 @@ Usage:
     # OOD/calibration instead of each re-reading from disk:
     python scripts/evaluate_all.py --config configs/base.yaml --cache-in-ram
 
+    # Run on a specific GPU + divide CPU/worker budget (multi-GPU-in-one-
+    # session setups, e.g. Kaggle's dual-T4):
+    python scripts/evaluate_all.py --config configs/base.yaml --gpu 1 --parallel-workers-divisor 2
+
 This directly replaces the notebook's `run_full_pipeline` (cell 38) /
 manual step-by-step cells (cell 40) -- and, critically, unlike those cells,
 guarantees a JSON record of every number survives even if someone later
@@ -26,6 +30,7 @@ original_notebook.ipynb before this refactor).
 from __future__ import annotations
 
 import argparse
+import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -46,6 +51,7 @@ from cv_ensemble.evaluation.calibration_eval import evaluate_calibration
 from cv_ensemble.evaluation.cross_plane import evaluate_cross_plane
 from cv_ensemble.evaluation.in_distribution import evaluate_id
 from cv_ensemble.evaluation.ood import evaluate_ood
+from cv_ensemble.utils.cpu_limits import limit_cpu_threads
 from cv_ensemble.utils.dataloader import warn_cache_in_ram_with_workers
 from cv_ensemble.utils.logging import get_logger
 from cv_ensemble.utils.manifest import write_manifest
@@ -96,19 +102,43 @@ def main():
         help="Decode+resize every train+test image once into RAM, shared across ID/"
              "cross-plane/OOD/calibration instead of each re-reading from disk.",
     )
+    parser.add_argument(
+        "--gpu", type=int, default=None, metavar="N",
+        help="CUDA device index (e.g. 0 or 1) -- for running multiple evaluation "
+             "processes on different GPUs in the same multi-GPU session.",
+    )
+    parser.add_argument(
+        "--parallel-workers-divisor", type=int, default=1, metavar="N",
+        help="Divide cfg['num_workers'] and this process's CPU thread budget by N -- "
+             "see scripts/train_cv.py --parallel-workers-divisor for the full rationale.",
+    )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
     if args.debug_subset:
         cfg = cap_config_for_debug(cfg)
+    if args.parallel_workers_divisor > 1:
+        cfg["num_workers"] = max(0, cfg["num_workers"] // args.parallel_workers_divisor)
     seed_everything(cfg["seed"])
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    if args.gpu is not None:
+        device = torch.device(f"cuda:{args.gpu}")
+    else:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    cpu_budget = max(1, multiprocessing.cpu_count() // args.parallel_workers_divisor)
+    limit_cpu_threads(cpu_budget)
 
     logger = get_logger(
         f"{cfg['run_name']}_eval", log_dir=os.path.join(cfg["save_dir"], "logs"),
         filename="evaluate_all.log", verbosity=args.log_level,
     )
     logger.essential(f"Evaluating run: {cfg['run_name']} | Device: {device}")
+    if args.parallel_workers_divisor > 1:
+        logger.essential(
+            f"PARALLEL MODE: divisor={args.parallel_workers_divisor} -> "
+            f"num_workers={cfg['num_workers']}, CPU thread budget={cpu_budget}"
+        )
 
     train_df = build_dataset_df(cfg["train_img_dir"], cfg["train_mask_dir"], logger)
     test_df = build_dataset_df(cfg["test_img_dir"], cfg["test_mask_dir"], logger)
