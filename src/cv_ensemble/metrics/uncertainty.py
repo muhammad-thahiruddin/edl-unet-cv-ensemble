@@ -124,3 +124,29 @@ def auroc_ood(id_scores: np.ndarray, ood_scores: np.ndarray) -> Dict[str, float]
         "n_id": int(len(id_scores)),
         "n_ood": int(len(ood_scores)),
     }
+
+
+def confidence_based_ood_scores(mean_prob: np.ndarray) -> np.ndarray:
+    """Convert per-pixel softmax/expected-class-probabilities into a
+    per-pixel "uncertainty" proxy (1 - max class probability).
+
+    For use as a drop-in uncertainty signal (with `auroc_ood`, rejection
+    curves, etc.) when a model has no genuine uncertainty head -- e.g.
+    `BaselineUNet.predict()` returns a zero placeholder for U_EDL/U_Ens
+    (see its docstring), so comparing baseline's OOD robustness needs
+    SOME signal, and "how confident was the softmax" is the standard
+    fallback in the literature.
+
+    Parameters
+    ----------
+    mean_prob: (N, K, H, W) expected/softmax class probabilities.
+
+    Returns
+    -------
+    (N, H, W) array of `1 - max_k prob_k`, in [0, 1). Higher = less
+    confident = more OOD-like -- same convention as U_EDL/U_Ens elsewhere
+    in this package, so it plugs directly into `auroc_ood` /
+    `evaluation.ood._rejection_analysis` without any adapter code.
+    """
+    max_prob = mean_prob.max(axis=1)
+    return 1.0 - max_prob

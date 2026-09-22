@@ -25,15 +25,31 @@ from tqdm.auto import tqdm
 from ..training.trainer import build_model_and_criterion
 
 
-def load_fold_model(cfg: dict, fold_idx: int, device: torch.device) -> nn.Module:
-    """Load a trained fold model from checkpoint."""
-    import os
-    ckpt_path = os.path.join(cfg["save_dir"], f"fold_{fold_idx}_best.pth")
+def load_model_from_path(cfg: dict, ckpt_path: str, device: torch.device) -> nn.Module:
+    """Load a trained model from an EXPLICIT checkpoint path -- as opposed
+    to `load_fold_model`, which derives the path from `cfg["save_dir"]` +
+    fold index (i.e. assumes the checkpoint belongs to the CURRENT run).
+
+    Used when loading checkpoints from a DIFFERENT run's output directory
+    than the one implied by the current `cfg` -- e.g.
+    `evaluation.cross_plane.evaluate_cross_plane_from_checkpoints`, which
+    re-evaluates a PREVIOUS session's cross-plane checkpoints (inference
+    only, no retraining) for regenerating figures/tables.
+    """
     model, _ = build_model_and_criterion(cfg, device)
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
     return model
+
+
+def load_fold_model(cfg: dict, fold_idx: int, device: torch.device) -> nn.Module:
+    """Load a trained fold model from checkpoint (within the CURRENT run's
+    `cfg["save_dir"]`). See `load_model_from_path` for loading a
+    checkpoint from an arbitrary path instead."""
+    import os
+    ckpt_path = os.path.join(cfg["save_dir"], f"fold_{fold_idx}_best.pth")
+    return load_model_from_path(cfg, ckpt_path, device)
 
 
 def load_all_fold_models(cfg: dict, device: torch.device, logger=None) -> List[nn.Module]:
