@@ -29,6 +29,8 @@ import numpy as np
 from scipy import stats as sp_stats
 from sklearn.metrics import roc_auc_score
 
+from .segmentation import pooled_metrics
+
 
 def image_level_correlation(
     uncertainty: np.ndarray, errors: np.ndarray
@@ -55,8 +57,79 @@ def image_level_correlation(
     mean_unc = uncertainty.reshape(uncertainty.shape[0], -1).mean(axis=1)
     mean_err = errors.reshape(errors.shape[0], -1).mean(axis=1)
 
+    # Safe guard: if either array is constant (e.g. dummy zeros for baseline non-EDL),
+    # correlation is undefined; avoid triggering Scipy's ConstantInputWarning.
+    if np.std(mean_unc) == 0.0 or np.std(mean_err) == 0.0:
+        return {"rho": float("nan"), "p_value": float("nan"), "n": int(len(mean_unc))}
+
     rho, p_value = sp_stats.spearmanr(mean_unc, mean_err)
     return {"rho": float(rho), "p_value": float(p_value), "n": int(len(mean_unc))}
+
+
+def image_level_rejection_analysis(
+    preds: np.ndarray,
+    targets: np.ndarray,
+    uncertainty: np.ndarray,
+    name: str = "uncertainty",
+    thresholds: list | None = None,
+    logger=None,
+) -> list:
+    """Selective prediction / clinical referral at the IMAGE level.
+
+    Ranks test images by their mean uncertainty, rejects (refers) the fraction
+    of images with the highest uncertainty, and computes pooled segmentation
+    metrics on the retained subset.
+
+    Parameters
+    ----------
+    preds: (N, H, W) binary predictions
+    targets: (N, H, W) binary ground truth
+    uncertainty: (N, H, W) pixel-level uncertainty or (N,) per-image scores
+    thresholds: list of rejection fractions (default: [0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9])
+
+    Returns
+    -------
+    list of dict with keys {"reject_pct", "coverage", "n_retained", "dice", "iou", "precision", "recall"}
+    """
+    from ..utils.logging import log_at
+
+    if thresholds is None:
+        thresholds = [0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9]
+
+    n = len(uncertainty)
+    if uncertainty.ndim == 3:
+        img_unc = uncertainty.reshape(n, -1).mean(axis=1)
+    else:
+        img_unc = uncertainty.ravel()
+
+    log_at(logger, "info", f"    {name} image-level rejection curve:")
+    rows = []
+    for thresh_pct in thresholds:
+        unc_thresh = np.percentile(img_unc, (1.0 - thresh_pct) * 100.0)
+        keep_mask = img_unc <= unc_thresh
+        n_kept = int(keep_mask.sum())
+        if n_kept == 0:
+            continue
+        kept_preds = preds[keep_mask]
+        kept_targets = targets[keep_mask]
+        m = pooled_metrics(kept_preds, kept_targets)
+        coverage = float(keep_mask.mean())
+        row = {
+            "reject_pct": float(thresh_pct),
+            "coverage": coverage,
+            "n_retained": n_kept,
+            "dice": m["dice"],
+            "iou": m["iou"],
+            "precision": m["precision"],
+            "recall": m["recall"],
+        }
+        rows.append(row)
+        log_at(
+            logger, "debug",
+            f"      Reject {thresh_pct*100:.0f}% ({n - n_kept}/{n} imgs) -> "
+            f"Coverage {coverage:.2%} | Dice {m['dice']:.4f} | IoU {m['iou']:.4f}",
+        )
+    return rows
 
 
 def boundary_restricted_pixels(targets: np.ndarray, band_px: int = 5) -> np.ndarray:

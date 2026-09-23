@@ -106,8 +106,16 @@ def evaluate_calibration(cfg: dict, test_df, device: torch.device, logger=None,
     n_sub = min(500_000, len(pixel_errors))
     rng = np.random.RandomState(42)
     idx = rng.choice(len(pixel_errors), n_sub, replace=False)
-    rho_edl_px, p_edl_px = sp_stats.spearmanr(all_u_edl_flat[idx], pixel_errors[idx])
-    rho_ens_px, p_ens_px = sp_stats.spearmanr(all_u_ens_flat[idx], pixel_errors[idx])
+    if np.std(all_u_edl_flat[idx]) > 0.0 and np.std(pixel_errors[idx]) > 0.0:
+        rho_edl_px, p_edl_px = sp_stats.spearmanr(all_u_edl_flat[idx], pixel_errors[idx])
+    else:
+        rho_edl_px, p_edl_px = float("nan"), float("nan")
+
+    if np.std(all_u_ens_flat[idx]) > 0.0 and np.std(pixel_errors[idx]) > 0.0:
+        rho_ens_px, p_ens_px = sp_stats.spearmanr(all_u_ens_flat[idx], pixel_errors[idx])
+    else:
+        rho_ens_px, p_ens_px = float("nan"), float("nan")
+
     log_at(logger, "info",
         f"  [Exploratory, pixel-level, n={n_sub}] "
         f"Spearman U_EDL vs error: rho={rho_edl_px:.4f}, p={p_edl_px:.2e}")
@@ -129,12 +137,19 @@ def evaluate_calibration(cfg: dict, test_df, device: torch.device, logger=None,
     band_px = cfg.get("boundary_band_px", 5)
     band_mask = boundary_restricted_pixels(gt_full, band_px=band_px)
     if band_mask.sum() > 0:
-        rho_edl_band, p_edl_band = sp_stats.spearmanr(
-            u_edl_full[band_mask], errors_full[band_mask]
-        )
-        rho_ens_band, p_ens_band = sp_stats.spearmanr(
-            u_ens_full[band_mask], errors_full[band_mask]
-        )
+        if np.std(u_edl_full[band_mask]) > 0.0 and np.std(errors_full[band_mask]) > 0.0:
+            rho_edl_band, p_edl_band = sp_stats.spearmanr(
+                u_edl_full[band_mask], errors_full[band_mask]
+            )
+        else:
+            rho_edl_band, p_edl_band = float("nan"), float("nan")
+
+        if np.std(u_ens_full[band_mask]) > 0.0 and np.std(errors_full[band_mask]) > 0.0:
+            rho_ens_band, p_ens_band = sp_stats.spearmanr(
+                u_ens_full[band_mask], errors_full[band_mask]
+            )
+        else:
+            rho_ens_band, p_ens_band = float("nan"), float("nan")
     else:
         rho_edl_band = p_edl_band = rho_ens_band = p_ens_band = float("nan")
     log_at(logger, "essential",

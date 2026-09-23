@@ -18,6 +18,7 @@ from cv_ensemble.metrics.uncertainty import (
     auroc_ood,
     boundary_restricted_pixels,
     image_level_correlation,
+    image_level_rejection_analysis,
 )
 
 
@@ -107,3 +108,49 @@ def test_wilcoxon_test_matches_bootstrap_direction():
     b = a + 0.05
     wil = wilcoxon_test(a, b)
     assert wil["p_value"] < 0.05
+
+
+def test_image_level_correlation_constant_input_no_warning():
+    """Constant input (e.g. zeros placeholder for baseline model) must return
+    NaN safely without raising Scipy's ConstantInputWarning."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = image_level_correlation(np.zeros((5, 16, 16)), np.ones((5, 16, 16)))
+        assert np.isnan(res["rho"])
+        assert np.isnan(res["p_value"])
+        assert res["n"] == 5
+
+
+def test_image_level_rejection_analysis_rejection_order():
+    # 4 images: img 0 & 1 have low uncertainty (0.1) and perfect prediction
+    # img 2 & 3 have high uncertainty (0.9) and completely wrong prediction
+    preds = np.zeros((4, 8, 8), dtype=np.uint8)
+    preds[0, :4, :4] = 1
+    preds[1, :4, :4] = 1
+    preds[2, :4, :4] = 1
+    preds[3, :4, :4] = 1
+
+    targets = np.zeros((4, 8, 8), dtype=np.uint8)
+    targets[0, :4, :4] = 1
+    targets[1, :4, :4] = 1
+    targets[2, 4:, 4:] = 1
+    targets[3, 4:, 4:] = 1
+
+    uncertainty = np.array([0.1, 0.1, 0.9, 0.9])[:, None, None] * np.ones((4, 8, 8))
+
+    rows = image_level_rejection_analysis(preds, targets, uncertainty, thresholds=[0.0, 0.5])
+    assert len(rows) == 2
+    # Reject 0%: all 4 images included -> Dice < 1.0 (around 0.5)
+    assert rows[0]["reject_pct"] == 0.0
+    assert rows[0]["coverage"] == 1.0
+    assert rows[0]["n_retained"] == 4
+    assert rows[0]["dice"] < 0.7
+
+    # Reject 50%: top 2 high-uncertainty images (img 2 & 3) rejected -> Dice on retained (img 0 & 1) is 1.0
+    assert rows[1]["reject_pct"] == 0.5
+    assert rows[1]["coverage"] == 0.5
+    assert rows[1]["n_retained"] == 2
+    assert rows[1]["dice"] == pytest.approx(1.0)
+

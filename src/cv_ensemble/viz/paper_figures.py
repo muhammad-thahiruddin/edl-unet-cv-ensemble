@@ -220,8 +220,8 @@ def plot_rejection_curves(
         ax.plot(coverage, dice, marker="o", color=_series_color(label, i),
                  linestyle=_series_linestyle(label), label=label, linewidth=1.8)
 
-    ax.set_xlabel("Coverage (fraction of pixels retained)")
-    ax.set_ylabel("Dice (retained pixels only)")
+    ax.set_xlabel("Coverage (fraction retained)")
+    ax.set_ylabel("Dice (retained subset)")
     ax.set_title("Uncertainty-Guided Rejection", fontweight="bold")
     ax.legend(fontsize=8)
     ax.invert_xaxis()  # coverage decreases left-to-right as more gets rejected, reads naturally

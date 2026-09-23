@@ -53,7 +53,11 @@ from cv_ensemble.evaluation.in_distribution import evaluate_id
 from cv_ensemble.evaluation.ood import create_noisy_ood_loader, evaluate_ood
 from cv_ensemble.inference.ensemble import infer_ensemble_on_loader, load_all_fold_models
 from cv_ensemble.metrics.segmentation import pooled_metrics
-from cv_ensemble.metrics.uncertainty import auroc_ood, confidence_based_ood_scores
+from cv_ensemble.metrics.uncertainty import (
+    auroc_ood,
+    confidence_based_ood_scores,
+    image_level_rejection_analysis,
+)
 from cv_ensemble.utils.cpu_limits import limit_cpu_threads
 from cv_ensemble.utils.dataloader import make_dataloader, warn_cache_in_ram_with_workers
 from cv_ensemble.utils.logging import get_logger
@@ -166,6 +170,9 @@ def evaluate_ood_confidence_based(
         dice = float((2 * tp) / (2 * tp + fp + fn + 1e-8))
         rows.append({"reject_pct": thresh_pct, "coverage": float(keep_mask.mean()), "dice": dice})
     results["id"]["rejection_confidence"] = rows
+    results["id"]["rejection_image_confidence"] = image_level_rejection_analysis(
+        id_preds, id_targets, id_conf_scores, "1-confidence", thresholds, logger
+    )
 
     del models
     if torch.cuda.is_available():
@@ -272,9 +279,17 @@ def main():
     plot_auroc_vs_noise(auroc_series, fig_dir, logger)
 
     rejection_series = {
-        "Full EDL (U_EDL)": ood_results["full_edl"]["id"]["rejection_u_edl"],
-        "Full EDL (U_Ens)": ood_results["full_edl"]["id"]["rejection_u_ens"],
+        "Full EDL (U_EDL, Image-level)": ood_results["full_edl"]["id"].get(
+            "rejection_image_u_edl", ood_results["full_edl"]["id"]["rejection_u_edl"]
+        ),
+        "Full EDL (U_Ens, Image-level)": ood_results["full_edl"]["id"].get(
+            "rejection_image_u_ens", ood_results["full_edl"]["id"]["rejection_u_ens"]
+        ),
     }
+    if "rejection_image_confidence" in ood_results["baseline_softmax_unet"]["id"]:
+        rejection_series["baseline_softmax_unet (1-confidence, Image-level)"] = (
+            ood_results["baseline_softmax_unet"]["id"]["rejection_image_confidence"]
+        )
     plot_rejection_curves(rejection_series, fig_dir, logger)
 
     id_vs_ood_edl = {}
@@ -315,6 +330,25 @@ def main():
     logger.essential(f"\nDone. All artifacts under: {out_dir}")
 
 
+def format_p_value(p: float, floor: float | None = None) -> str:
+    """Format p-value with appropriate empirical floor or generic threshold.
+    For bootstrap test, pass floor = 1.0 / n_iter (e.g. 0.0001).
+    For Wilcoxon, floor is None and generic '< 0.001' or scientific format is used."""
+    if p is None or np.isnan(p):
+        return "—"
+    if floor is not None and p <= floor:
+        return f"< {floor:.4g}"
+    if p < 0.001:
+        return "< 0.001"
+    return f"{p:.4g}"
+
+
+def format_rho(val: float) -> str:
+    if val is None or np.isnan(val):
+        return "—"
+    return f"{val:.4f}"
+
+
 def _write_tables(path, variants, id_results, cal_results, ood_results, cross_results, histories):
     lines = ["# Paper Artifacts -- Generated Tables\n"]
 
@@ -332,11 +366,14 @@ def _write_tables(path, variants, id_results, cal_results, ood_results, cross_re
     for variant in variants:
         r = id_results[variant]
         sig = r["significance_ensemble_vs_single_best"]
+        boot_n_iter = sig["bootstrap"].get("n_iter", 10000)
+        boot_p = format_p_value(sig["bootstrap"]["p_value"], floor=1.0 / boot_n_iter)
+        wil_p = format_p_value(sig["wilcoxon"]["p_value"])
         lines.append(
             f"| {variant} | {r['single_best']['per_image_mean']['dice']:.4f} | "
             f"{r['ensemble']['per_image_mean']['dice']:.4f} | "
-            f"{sig['bootstrap']['mean_diff']:.4f} | {sig['bootstrap']['p_value']:.4g} | "
-            f"{sig['wilcoxon']['p_value']:.4g} |"
+            f"{sig['bootstrap']['mean_diff']:.4f} | {boot_p} | "
+            f"{wil_p} |"
         )
 
     lines.append("\n## Table 3 -- Test-set accuracy parity (ensemble, per-image mean \u00b1 SD)\n")
@@ -376,20 +413,49 @@ def _write_tables(path, variants, id_results, cal_results, ood_results, cross_re
                 auroc_val = float("nan")
             lines.append(f"| {variant} | {cond} | {dice:.4f} | {auroc_val:.4f} |")
 
-    lines.append("\n## Table 6 -- Calibration (ECE) + 3-tier correlation\n")
-    lines.append("| Variant | ECE | rho (image-level, U_EDL) | rho (boundary, U_EDL) |")
-    lines.append("|---|---|---|---|")
+    lines.append("\n## Table 6 -- Calibration (ECE) + 3-tier uncertainty-error correlation\n")
+    lines.append(
+        "| Variant | ECE | rho_EDL (Pixel) | rho_EDL (Boundary) | rho_EDL (Image) | "
+        "rho_Ens (Pixel) | rho_Ens (Boundary) | rho_Ens (Image) |"
+    )
+    lines.append("|---|---|---|---|---|---|---|---|")
     for variant in variants:
         cal = cal_results[variant]
-        img_rho = cal.get("spearman_image_edl", {}).get("rho", float("nan"))
-        bnd_rho = cal.get("spearman_boundary_edl", {}).get("rho", float("nan"))
-        lines.append(f"| {variant} | {cal['ece']:.4f} | {img_rho:.4f} | {bnd_rho:.4f} |")
+        px_edl = format_rho(cal.get("spearman_pixel_edl", {}).get("rho", float("nan")))
+        bnd_edl = format_rho(cal.get("spearman_boundary_edl", {}).get("rho", float("nan")))
+        img_edl = format_rho(cal.get("spearman_image_edl", {}).get("rho", float("nan")))
 
-    lines.append("\n## Table 7 -- Uncertainty-guided rejection (full_edl, U_EDL)\n")
-    lines.append("| Reject % | Coverage | Dice |")
-    lines.append("|---|---|---|")
-    for row in ood_results["full_edl"]["id"]["rejection_u_edl"]:
-        lines.append(f"| {row['reject_pct']*100:.0f}% | {row['coverage']:.2%} | {row['dice']:.4f} |")
+        px_ens = format_rho(cal.get("spearman_pixel_ens", {}).get("rho", float("nan")))
+        bnd_ens = format_rho(cal.get("spearman_boundary_ens", {}).get("rho", float("nan")))
+        img_ens = format_rho(cal.get("spearman_image_ens", {}).get("rho", float("nan")))
+
+        lines.append(
+            f"| {variant} | {cal['ece']:.4f} | {px_edl} | {bnd_edl} | {img_edl} | "
+            f"{px_ens} | {bnd_ens} | {img_ens} |"
+        )
+
+    lines.append("\n## Table 7 -- Uncertainty-guided rejection (full_edl, test set)\n")
+    lines.append(
+        "| Reject % | Coverage | Image-level Dice (U_EDL) | Image-level Dice (U_Ens) | Pixel-level Dice (U_EDL) |"
+    )
+    lines.append("|---|---|---|---|---|")
+    img_rows_edl = ood_results["full_edl"]["id"].get("rejection_image_u_edl", [])
+    img_rows_ens = ood_results["full_edl"]["id"].get("rejection_image_u_ens", [])
+    px_rows_edl = ood_results["full_edl"]["id"].get("rejection_u_edl", [])
+
+    n_rows = max(len(img_rows_edl), len(px_rows_edl))
+    for i in range(n_rows):
+        r_img = img_rows_edl[i] if i < len(img_rows_edl) else {}
+        r_ens = img_rows_ens[i] if i < len(img_rows_ens) else {}
+        r_px = px_rows_edl[i] if i < len(px_rows_edl) else {}
+        reject_pct = r_img.get("reject_pct", r_px.get("reject_pct", 0.0))
+        coverage = r_img.get("coverage", r_px.get("coverage", 1.0))
+        dice_img_edl = f"{r_img['dice']:.4f}" if "dice" in r_img else "—"
+        dice_img_ens = f"{r_ens['dice']:.4f}" if "dice" in r_ens else "—"
+        dice_px_edl = f"{r_px['dice']:.4f}" if "dice" in r_px else "—"
+        lines.append(
+            f"| {reject_pct*100:.0f}% | {coverage:.2%} | {dice_img_edl} | {dice_img_ens} | {dice_px_edl} |"
+        )
 
     path.write_text("\n".join(lines), encoding="utf-8")
 

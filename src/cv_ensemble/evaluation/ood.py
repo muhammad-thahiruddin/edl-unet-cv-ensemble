@@ -28,7 +28,7 @@ from ..data.dataset import BRISCDataset, NoisyDataset, OODImageDataset
 from ..data.transforms import get_val_transforms
 from ..inference.ensemble import infer_ensemble_on_loader, load_all_fold_models
 from ..metrics.segmentation import pooled_metrics
-from ..metrics.uncertainty import auroc_ood
+from ..metrics.uncertainty import auroc_ood, image_level_rejection_analysis
 from ..utils.dataloader import make_dataloader
 from ..utils.logging import log_at
 from .in_distribution import _load_targets
@@ -200,11 +200,19 @@ def evaluate_ood(
 
     # -- Rejection curve --
     log_at(logger, "info", "\n  Rejection Analysis (ensemble, test set):")
+    # 1. Pixel-level (exploratory / contour-selective)
     ood_results["id"]["rejection_u_edl"] = _rejection_analysis(
-        id_preds, id_targets, id_u_edl, "U_EDL", cfg.get("rejection_thresholds"), logger
+        id_preds, id_targets, id_u_edl, "U_EDL (pixel)", cfg.get("rejection_thresholds"), logger
     )
     ood_results["id"]["rejection_u_ens"] = _rejection_analysis(
-        id_preds, id_targets, id_u_ens, "U_Ens", cfg.get("rejection_thresholds"), logger
+        id_preds, id_targets, id_u_ens, "U_Ens (pixel)", cfg.get("rejection_thresholds"), logger
+    )
+    # 2. Image-level (clinical referral)
+    ood_results["id"]["rejection_image_u_edl"] = image_level_rejection_analysis(
+        id_preds, id_targets, id_u_edl, "U_EDL (image)", cfg.get("rejection_thresholds"), logger
+    )
+    ood_results["id"]["rejection_image_u_ens"] = image_level_rejection_analysis(
+        id_preds, id_targets, id_u_ens, "U_Ens (image)", cfg.get("rejection_thresholds"), logger
     )
 
     del models
