@@ -154,3 +154,34 @@ def test_image_level_rejection_analysis_rejection_order():
     assert rows[1]["n_retained"] == 2
     assert rows[1]["dice"] == pytest.approx(1.0)
 
+
+def test_evaluate_calibration_from_arrays():
+    from cv_ensemble.evaluation.calibration_eval import evaluate_calibration_from_arrays
+
+    n, h, w = 4, 16, 16
+    preds = np.zeros((n, h, w), dtype=np.uint8)
+    preds[:, :8, :8] = 1
+
+    targets = np.zeros((n, h, w), dtype=np.uint8)
+    targets[:, :8, :8] = 1
+
+    # Perfect confidence
+    mean_prob = np.zeros((n, 2, h, w), dtype=np.float32)
+    mean_prob[:, 0, :, :] = 1.0
+    mean_prob[:, 1, :8, :8] = 1.0
+    mean_prob[:, 0, :8, :8] = 0.0
+
+    u_edl = np.ones((n, h, w), dtype=np.float32) * 0.1
+    u_ens = np.ones((n, h, w), dtype=np.float32) * 0.05
+
+    cfg = {"calibration_n_bins": 10, "boundary_band_px": 2}
+    res = evaluate_calibration_from_arrays(preds, mean_prob, u_edl, u_ens, targets, cfg)
+
+    assert "ece" in res
+    assert "ece_tumor_region" in res
+    assert res["ece"] == pytest.approx(0.0, abs=1e-4)
+    assert res["ece_tumor_region"] == pytest.approx(0.0, abs=1e-4)
+    assert "spearman_tumor_edl" in res
+    assert "spearman_tumor_ens" in res
+
+

@@ -355,3 +355,128 @@ def plot_cross_plane_heatmap(
 
     fig.tight_layout()
     return save_figure(fig, out_dir, "fig_cross_plane_heatmap", logger)
+
+
+def plot_reliability_diagrams_tumor_region(
+    cal_results: Dict[str, dict], out_dir, logger=None,
+) -> Path:
+    """Small-multiples reliability diagram restricted to the Tumor Region
+    (ground-truth tumor OR predicted tumor, M_tumor = gt==1 | pred==1).
+    """
+    variants = [v for v in VARIANT_ORDER if v in cal_results and "bin_accs_tumor" in cal_results[v]]
+    n = len(variants)
+    fig, axes = plt.subplots(1, n, figsize=(4.2 * n, 5.2), sharey=True)
+    if n == 1:
+        axes = [axes]
+
+    for ax, variant in zip(axes, variants):
+        cal = cal_results[variant]
+        bin_accs = np.asarray(cal["bin_accs_tumor"])
+        bin_confs = np.asarray(cal["bin_confs_tumor"])
+        bin_counts = np.asarray(cal["bin_counts_tumor"])
+        n_bins = len(bin_accs)
+        valid = bin_counts > 0
+
+        ax.bar(
+            np.arange(n_bins)[valid] / n_bins + 1 / (2 * n_bins), bin_accs[valid],
+            width=1 / n_bins, color=variant_color(variant), alpha=0.7, edgecolor="white",
+        )
+        ax.plot([0, 1], [0, 1], "k--", alpha=0.5, linewidth=1)
+        ece_tr = cal.get("ece_tumor_region", float("nan"))
+        ax.set_title(f"{variant_label(variant)}\nTumor Region ECE={ece_tr:.4f}", fontsize=10)
+        ax.set_xlabel("Confidence")
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.set_aspect("equal")
+
+    axes[0].set_ylabel("Accuracy")
+    fig.suptitle("Reliability Diagrams in Tumor Region (Union: GT \u222a Pred)", fontweight="bold")
+    fig.tight_layout(rect=[0, 0, 1, 0.88])
+    return save_figure(fig, out_dir, "fig_reliability_diagrams_tumor_region", logger)
+
+
+def plot_ece_comparison_global_vs_tumor(
+    cal_results: Dict[str, dict], out_dir, logger=None,
+) -> Path:
+    """Grouped bar chart comparing Global ECE vs Tumor Region ECE across variants."""
+    variants = [v for v in VARIANT_ORDER if v in cal_results]
+    n = len(variants)
+    labels = [variant_label(v) for v in variants]
+    ece_global = [float(cal_results[v].get("ece", 0.0)) for v in variants]
+    ece_tumor = [float(cal_results[v].get("ece_tumor_region", 0.0)) for v in variants]
+
+    fig, ax = plt.subplots(figsize=(max(8, 2.2 * n), 5.5))
+    x = np.arange(n)
+    width = 0.35
+
+    rects1 = ax.bar(x - width/2, ece_global, width, label="Global ECE (Whole Slice)", color="#4C72B0", alpha=0.85)
+    rects2 = ax.bar(x + width/2, ece_tumor, width, label="Tumor Region ECE (GT \u222a Pred)", color="#DD8452", alpha=0.85)
+
+    ax.set_ylabel("Expected Calibration Error (ECE)")
+    ax.set_title("Expected Calibration Error: Global vs. Tumor Region", fontweight="bold")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=15, ha="right", fontsize=9)
+    ax.legend(fontsize=9)
+    ax.grid(axis="y", linestyle="--", alpha=0.5)
+
+    for rect in rects1:
+        h = rect.get_height()
+        ax.annotate(f"{h:.4f}",
+                    xy=(rect.get_x() + rect.get_width() / 2, h),
+                    xytext=(0, 3), textcoords="offset points",
+                    ha="center", va="bottom", fontsize=8)
+    for rect in rects2:
+        h = rect.get_height()
+        ax.annotate(f"{h:.4f}",
+                    xy=(rect.get_x() + rect.get_width() / 2, h),
+                    xytext=(0, 3), textcoords="offset points",
+                    ha="center", va="bottom", fontsize=8, fontweight="bold")
+
+    y_max = max(max(ece_global), max(ece_tumor)) if ece_global and ece_tumor else 0.1
+    ax.set_ylim(0, max(0.01, y_max * 1.2))
+    fig.tight_layout()
+    return save_figure(fig, out_dir, "fig_ece_comparison_global_vs_tumor", logger)
+
+
+def plot_uncertainty_distributions_tumor_region(
+    id_vs_ood: Dict[str, Dict[str, np.ndarray]],
+    tumor_masks: Dict[str, np.ndarray],
+    out_dir, signal_name: str, logger=None,
+) -> Path:
+    """Small-multiples histogram of ID vs. OOD uncertainty RESTRICTED to
+    the Tumor Region (gt==1 | pred==1), removing background dominance.
+    """
+    variants = [v for v in VARIANT_ORDER if v in id_vs_ood and v in tumor_masks]
+    n = len(variants)
+    fig, axes = plt.subplots(1, n, figsize=(4.2 * n, 4.5), sharey=False)
+    if n == 1:
+        axes = [axes]
+
+    n_sub = 100_000
+    rng = np.random.RandomState(42)
+    for ax, variant in zip(axes, variants):
+        mask = tumor_masks[variant].ravel()
+        id_vals = id_vs_ood[variant]["id"].ravel()
+        ood_vals = id_vs_ood[variant]["ood"].ravel()
+
+        if mask.sum() > 0:
+            id_vals_tr = id_vals[mask]
+            ood_vals_tr = ood_vals[mask]
+        else:
+            id_vals_tr = id_vals
+            ood_vals_tr = ood_vals
+
+        id_sub = rng.choice(id_vals_tr, min(n_sub, len(id_vals_tr)), replace=False)
+        ood_sub = rng.choice(ood_vals_tr, min(n_sub, len(ood_vals_tr)), replace=False)
+
+        ax.hist(id_sub, bins=80, density=True, alpha=0.6, label="ID (test set)", color="#4C72B0")
+        ax.hist(ood_sub, bins=80, density=True, alpha=0.6, label="OOD (highest noise)", color="#C44E52")
+        ax.set_title(f"{variant_label(variant)}\n(Tumor Region)", fontsize=10)
+        ax.set_xlabel(signal_name)
+        ax.legend(fontsize=7)
+
+    axes[0].set_ylabel("Density")
+    fig.suptitle(f"{signal_name} (Tumor Region): In-Distribution vs. Out-of-Distribution", fontweight="bold")
+    fig.tight_layout()
+    return save_figure(fig, out_dir, f"fig_uncertainty_distribution_tumor_{signal_name.lower().replace(' ', '_')}", logger)
+

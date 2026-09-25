@@ -35,7 +35,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -47,7 +47,7 @@ from cv_ensemble.config import load_config
 from cv_ensemble.data.dataset import BRISCDataset, build_image_cache
 from cv_ensemble.data.parsing import build_dataset_df
 from cv_ensemble.data.transforms import get_val_transforms
-from cv_ensemble.evaluation.calibration_eval import evaluate_calibration
+from cv_ensemble.evaluation.calibration_eval import evaluate_calibration, evaluate_calibration_from_arrays
 from cv_ensemble.evaluation.cross_plane import evaluate_cross_plane_from_checkpoints
 from cv_ensemble.evaluation.in_distribution import evaluate_id
 from cv_ensemble.evaluation.ood import create_noisy_ood_loader, evaluate_ood
@@ -60,7 +60,7 @@ from cv_ensemble.metrics.uncertainty import (
 )
 from cv_ensemble.utils.cpu_limits import limit_cpu_threads
 from cv_ensemble.utils.dataloader import make_dataloader, warn_cache_in_ram_with_workers
-from cv_ensemble.utils.logging import get_logger
+from cv_ensemble.utils.logging import get_logger, log_at
 from cv_ensemble.utils.seeding import seed_everything
 from cv_ensemble.viz import paper_style
 from cv_ensemble.viz.paper_figures import (
@@ -68,9 +68,12 @@ from cv_ensemble.viz.paper_figures import (
     plot_auroc_vs_noise,
     plot_cross_plane_heatmap,
     plot_reliability_diagrams,
+    plot_reliability_diagrams_tumor_region,
+    plot_ece_comparison_global_vs_tumor,
     plot_rejection_curves,
     plot_training_curves_overlay,
     plot_uncertainty_distributions,
+    plot_uncertainty_distributions_tumor_region,
 )
 
 CONFIGS_DIR = Path(__file__).resolve().parents[1] / "configs"
@@ -110,8 +113,58 @@ def load_fold_histories(variant: str, prev_outputs_dir: str, n_folds: int = 5) -
     return dfs
 
 
+def get_or_run_test_inference(
+    variant: str,
+    cfg: dict,
+    test_loader,
+    test_df: pd.DataFrame,
+    device: torch.device,
+    cache_dir: Path,
+    force_reinfer: bool = False,
+    logger=None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Get ensemble predictions, mean_prob, u_edl, u_ens, and targets for `variant`.
+    Loads from compressed .npz cache if available, otherwise runs ensemble inference
+    and saves to cache.
+    """
+    cache_path = cache_dir / f"test_inference_{variant}.npz"
+    if cache_path.exists() and not force_reinfer:
+        log_at(logger, "essential", f"  [Cache HIT] Loading test inference from {cache_path}")
+        data = np.load(cache_path)
+        preds = data["preds"].astype(np.uint8)
+        mean_prob = data["mean_prob"].astype(np.float32)
+        u_edl = data["u_edl"].astype(np.float32)
+        u_ens = data["u_ens"].astype(np.float32)
+        targets = data["targets"].astype(np.uint8)
+        return preds, mean_prob, u_edl, u_ens, targets
+
+    log_at(logger, "essential", f"  [Cache MISS] Running ensemble inference on test set for {variant}...")
+    models = load_all_fold_models(cfg, device, logger)
+    preds, u_edl, u_ens, mean_prob = infer_ensemble_on_loader(models, test_loader)
+    from cv_ensemble.evaluation.in_distribution import _load_targets
+    targets = _load_targets(test_df, cfg["img_size"])
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        cache_path,
+        preds=preds.astype(np.uint8),
+        mean_prob=mean_prob.astype(np.float16),
+        u_edl=u_edl.astype(np.float32),
+        u_ens=u_ens.astype(np.float32),
+        targets=targets.astype(np.uint8),
+    )
+    log_at(logger, "essential", f"  Saved test inference cache: {cache_path} ({cache_path.stat().st_size / (1024*1024):.1f} MB)")
+
+    del models
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    return preds, mean_prob, u_edl, u_ens, targets
+
+
 def evaluate_ood_confidence_based(
     cfg: dict, test_df: pd.DataFrame, device: torch.device, image_cache=None, logger=None,
+    precomputed_id: Tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> dict:
     """OOD analysis for a model with NO genuine uncertainty head (i.e.
     BaselineUNet, whose `.predict()` returns a zero U_EDL/U_Ens
@@ -125,19 +178,20 @@ def evaluate_ood_confidence_based(
     non-evidential baseline's OOD robustness for this paper-artifact
     analysis, not a general-purpose evaluation primitive.
     """
-    from cv_ensemble.utils.logging import log_at
-
     log_at(logger, "essential", "\n  [confidence-based OOD] baseline_softmax_unet")
 
     models = load_all_fold_models(cfg, device, logger)
 
-    test_ds = BRISCDataset(test_df, get_val_transforms(cfg["img_size"]), cache=image_cache)
-    test_loader = make_dataloader(test_ds, cfg, shuffle=False)
-    id_preds, _u_edl, _u_ens, id_mean_prob = infer_ensemble_on_loader(models, test_loader)
-    id_conf_scores = confidence_based_ood_scores(id_mean_prob)  # (N, H, W)
+    if precomputed_id is not None:
+        id_preds, id_mean_prob, id_targets = precomputed_id
+    else:
+        test_ds = BRISCDataset(test_df, get_val_transforms(cfg["img_size"]), cache=image_cache)
+        test_loader = make_dataloader(test_ds, cfg, shuffle=False)
+        id_preds, _u_edl, _u_ens, id_mean_prob = infer_ensemble_on_loader(models, test_loader)
+        from cv_ensemble.evaluation.in_distribution import _load_targets
+        id_targets = _load_targets(test_df, cfg["img_size"])
 
-    from cv_ensemble.evaluation.in_distribution import _load_targets
-    id_targets = _load_targets(test_df, cfg["img_size"])
+    id_conf_scores = confidence_based_ood_scores(id_mean_prob)  # (N, H, W)
     id_metrics = pooled_metrics(id_preds, id_targets)
 
     results = {"id": {"metrics": id_metrics, "confidence_score": id_conf_scores}}
@@ -190,6 +244,10 @@ def main():
              "ablation_dice_digamma/ subfolders with checkpoints + history CSVs).",
     )
     parser.add_argument("--out-dir", default="paper_artifacts", help="Where to write tables/figures.")
+    parser.add_argument("--inference-cache-dir", default=None,
+                        help="Where to read/save .npz inference caches (defaults to <out_dir>/inference_cache).")
+    parser.add_argument("--force-reinfer", action="store_true",
+                        help="Force re-running inference even if .npz cache exists.")
     parser.add_argument("--gpu", type=int, default=None, metavar="N")
     parser.add_argument("--cache-in-ram", action="store_true")
     parser.add_argument("--log-level", choices=["minimal", "normal", "full"], default="normal")
@@ -197,6 +255,7 @@ def main():
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = Path(args.inference_cache_dir) if args.inference_cache_dir else (out_dir / "inference_cache")
     logger = get_logger("paper_artifacts", log_dir=out_dir / "logs", verbosity=args.log_level)
 
     seed_everything(42)
@@ -205,7 +264,7 @@ def main():
 
     device = torch.device(f"cuda:{args.gpu}" if args.gpu is not None else
                            ("cuda" if torch.cuda.is_available() else "cpu"))
-    logger.essential(f"Device: {device} | prev_outputs_dir: {args.prev_outputs_dir}")
+    logger.essential(f"Device: {device} | prev_outputs_dir: {args.prev_outputs_dir} | cache_dir: {cache_dir}")
 
     # Test set + optional shared RAM cache (built once, reused by every
     # variant's evaluation below -- see data.dataset.build_image_cache).
@@ -221,6 +280,7 @@ def main():
     cal_results: Dict[str, dict] = {}
     ood_results: Dict[str, dict] = {}
     histories: Dict[str, List[pd.DataFrame]] = {}
+    tumor_masks: Dict[str, np.ndarray] = {}
 
     for variant in variants:
         logger.essential(f"\n{'#'*70}\n# Variant: {variant}\n{'#'*70}")
@@ -228,16 +288,28 @@ def main():
 
         histories[variant] = load_fold_histories(variant, args.prev_outputs_dir, cfg["n_folds"])
 
+        test_ds = BRISCDataset(test_df, get_val_transforms(cfg["img_size"]), cache=image_cache)
+        test_loader = make_dataloader(test_ds, cfg, shuffle=False)
+
+        ens_preds, ens_mean_prob, ens_u_edl, ens_u_ens, ens_targets = get_or_run_test_inference(
+            variant, cfg, test_loader, test_df, device, cache_dir,
+            force_reinfer=args.force_reinfer, logger=logger,
+        )
+        tumor_masks[variant] = (ens_targets == 1) | (ens_preds == 1)
+
         id_res, _preds, _u_edl, _u_ens, _targets = evaluate_id(
             cfg, test_df, device, logger, image_cache=image_cache,
         )
         id_results[variant] = id_res
 
-        cal_results[variant] = evaluate_calibration(cfg, test_df, device, logger, image_cache=image_cache)
+        cal_results[variant] = evaluate_calibration_from_arrays(
+            ens_preds, ens_mean_prob, ens_u_edl, ens_u_ens, ens_targets, cfg, logger=logger,
+        )
 
         if variant == "baseline_softmax_unet":
             ood_results[variant] = evaluate_ood_confidence_based(
                 cfg, test_df, device, image_cache=image_cache, logger=logger,
+                precomputed_id=(ens_preds, ens_mean_prob, ens_targets),
             )
         else:
             ood_results[variant] = evaluate_ood(
@@ -260,6 +332,8 @@ def main():
     plot_training_curves_overlay(histories, fig_dir, logger)
     plot_accuracy_comparison(id_results, fig_dir, logger)
     plot_reliability_diagrams(cal_results, fig_dir, logger)
+    plot_reliability_diagrams_tumor_region(cal_results, fig_dir, logger)
+    plot_ece_comparison_global_vs_tumor(cal_results, fig_dir, logger)
     plot_cross_plane_heatmap(cross_results, fig_dir, logger, variant_name="full_edl")
 
     auroc_series = {
@@ -315,6 +389,10 @@ def main():
         }
     }
     plot_uncertainty_distributions(id_vs_ood_conf, fig_dir, signal_name="1-confidence", logger=logger)
+
+    # Uncertainty distributions restricted to Tumor Region
+    plot_uncertainty_distributions_tumor_region(id_vs_ood_edl, tumor_masks, fig_dir, signal_name="U_EDL", logger=logger)
+    plot_uncertainty_distributions_tumor_region(id_vs_ood_conf, tumor_masks, fig_dir, signal_name="1-confidence", logger=logger)
 
     # -- Tables (markdown) --
     logger.essential("\n" + "=" * 60)
@@ -413,25 +491,30 @@ def _write_tables(path, variants, id_results, cal_results, ood_results, cross_re
                 auroc_val = float("nan")
             lines.append(f"| {variant} | {cond} | {dice:.4f} | {auroc_val:.4f} |")
 
-    lines.append("\n## Table 6 -- Calibration (ECE) + 3-tier uncertainty-error correlation\n")
+    lines.append("\n## Table 6 -- Calibration (Global vs Tumor Region ECE) + 4-tier uncertainty-error correlation\n")
     lines.append(
-        "| Variant | ECE | rho_EDL (Pixel) | rho_EDL (Boundary) | rho_EDL (Image) | "
-        "rho_Ens (Pixel) | rho_Ens (Boundary) | rho_Ens (Image) |"
+        "| Variant | ECE (Global) | ECE (Tumor Region) | rho_EDL (Pixel) | rho_EDL (Boundary) | rho_EDL (Tumor Region) | rho_EDL (Image) | "
+        "rho_Ens (Pixel) | rho_Ens (Boundary) | rho_Ens (Tumor Region) | rho_Ens (Image) |"
     )
-    lines.append("|---|---|---|---|---|---|---|---|")
+    lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
     for variant in variants:
         cal = cal_results[variant]
+        ece_glob = f"{cal['ece']:.4f}" if "ece" in cal and not np.isnan(cal['ece']) else "—"
+        ece_tr = f"{cal['ece_tumor_region']:.4f}" if "ece_tumor_region" in cal and not np.isnan(cal['ece_tumor_region']) else "—"
+
         px_edl = format_rho(cal.get("spearman_pixel_edl", {}).get("rho", float("nan")))
         bnd_edl = format_rho(cal.get("spearman_boundary_edl", {}).get("rho", float("nan")))
+        tr_edl = format_rho(cal.get("spearman_tumor_edl", {}).get("rho", float("nan")))
         img_edl = format_rho(cal.get("spearman_image_edl", {}).get("rho", float("nan")))
 
         px_ens = format_rho(cal.get("spearman_pixel_ens", {}).get("rho", float("nan")))
         bnd_ens = format_rho(cal.get("spearman_boundary_ens", {}).get("rho", float("nan")))
+        tr_ens = format_rho(cal.get("spearman_tumor_ens", {}).get("rho", float("nan")))
         img_ens = format_rho(cal.get("spearman_image_ens", {}).get("rho", float("nan")))
 
         lines.append(
-            f"| {variant} | {cal['ece']:.4f} | {px_edl} | {bnd_edl} | {img_edl} | "
-            f"{px_ens} | {bnd_ens} | {img_ens} |"
+            f"| {variant} | {ece_glob} | {ece_tr} | {px_edl} | {bnd_edl} | {tr_edl} | {img_edl} | "
+            f"{px_ens} | {bnd_ens} | {tr_ens} | {img_ens} |"
         )
 
     lines.append("\n## Table 7 -- Uncertainty-guided rejection (full_edl, test set)\n")
