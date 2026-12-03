@@ -141,6 +141,7 @@ def run_cv_training(
             history_rows: list[dict[str, Any]] = []
             t0 = time.perf_counter()
 
+            debug_max_batches = tr_cfg.get("debug_max_batches", None)
             for epoch in range(max_epochs):
                 ep_t0 = time.perf_counter()
                 tr_m = train_one_epoch(
@@ -153,9 +154,16 @@ def run_cv_training(
                     epoch=epoch,
                     amp=use_amp,
                     log_grad_norm=bool(tr_cfg.get("log_grad_norm", True)),
+                    max_batches=debug_max_batches,
                 )
                 va_m = validate_one_epoch(
-                    model, va_loader, criterion, dev, epoch=epoch, amp=use_amp
+                    model,
+                    va_loader,
+                    criterion,
+                    dev,
+                    epoch=epoch,
+                    amp=use_amp,
+                    max_batches=debug_max_batches,
                 )
                 scheduler.step()
 

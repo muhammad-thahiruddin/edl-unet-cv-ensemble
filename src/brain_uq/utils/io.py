@@ -25,10 +25,10 @@ def _json_default(obj: Any) -> Any:
 
 
 def atomic_write_json(obj: dict[str, Any] | list[Any], path: Path | str) -> Path:
-    """Atomically serialize JSON to disk via a temporary sibling file."""
+    """Atomically serialize JSON to disk via a PID-unique temporary sibling file."""
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(out.suffix + ".tmp")
+    tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
     text = json.dumps(obj, indent=2, ensure_ascii=False, default=_json_default)
     tmp.write_text(text + "\n", encoding="utf-8")
     os.replace(tmp, out)
@@ -36,10 +36,10 @@ def atomic_write_json(obj: dict[str, Any] | list[Any], path: Path | str) -> Path
 
 
 def atomic_write_csv(df: pd.DataFrame, path: Path | str) -> Path:
-    """Atomically write a DataFrame to CSV via a temporary sibling file."""
+    """Atomically write a DataFrame to CSV via a PID-unique temporary sibling file."""
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(out.suffix + ".tmp")
+    tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
     df.to_csv(tmp, index=False, encoding="utf-8")
     os.replace(tmp, out)
     return out

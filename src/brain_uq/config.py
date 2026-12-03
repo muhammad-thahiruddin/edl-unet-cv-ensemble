@@ -74,7 +74,10 @@ def load_config(
         merged = _apply_dot_overrides(merged, overrides)
 
     if _resolve:
-        ctx = {"run_name": merged.get("run_name", "unnamed")}
+        ctx = {
+            "run_name": merged.get("run_name", "unnamed"),
+            "artifacts_root": merged.get("paths", {}).get("artifacts_root", "artifacts"),
+        }
         resolved = _resolve_placeholders(merged, ctx)
     else:
         resolved = merged

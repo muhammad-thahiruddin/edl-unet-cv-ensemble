@@ -33,6 +33,7 @@ def train_one_epoch(
     epoch: int,
     amp: bool = True,
     log_grad_norm: bool = True,
+    max_batches: int | None = None,
 ) -> dict[str, float]:
     """Train one 0-indexed epoch and return mean losses + gradient-norm diagnostics."""
     model.train()
@@ -76,6 +77,8 @@ def train_one_epoch(
         for k, v in comps.items():
             comp_sums[k] = comp_sums.get(k, 0.0) + float(v)
         n_batches += 1
+        if max_batches is not None and n_batches >= int(max_batches):
+            break
 
     denom = max(n_batches, 1)
     metrics = {f"train_{k}": v / denom for k, v in comp_sums.items()}
@@ -95,6 +98,7 @@ def validate_one_epoch(
     device: torch.device,
     epoch: int,
     amp: bool = True,
+    max_batches: int | None = None,
 ) -> dict[str, float]:
     """Validate one epoch reporting BOTH per-image (primary, R10) and pooled Dice/IoU."""
     model.eval()
@@ -141,6 +145,8 @@ def validate_one_epoch(
 
         if "vacuity" in outputs:
             vac_vals.extend(outputs["vacuity"].mean(dim=(1, 2, 3)).cpu().tolist())
+        if max_batches is not None and n_batches >= int(max_batches):
+            break
 
     denom = max(n_batches, 1)
     metrics: dict[str, Any] = {f"val_{k}": v / denom for k, v in comp_sums.items()}

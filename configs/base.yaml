@@ -76,4 +76,4 @@ evaluation:
 
 paths:
   artifacts_root: "artifacts"
-  run_dir: "artifacts/runs/{run_name}"
+  run_dir: "{artifacts_root}/runs/{run_name}"
