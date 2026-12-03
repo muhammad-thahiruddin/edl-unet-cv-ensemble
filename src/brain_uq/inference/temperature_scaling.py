@@ -21,39 +21,65 @@ def apply_temperature_to_logits(logits: np.ndarray, temperature: float) -> np.nd
     return (1.0 / (1.0 + np.exp(-diff))).astype(np.float32)
 
 
-def _streaming_nll(
+def _collect_logit_diff_histograms(
     oof_archive_path: Path,
-    temperature: float,
-    roi_only: bool,
     roi_dilation_px: int,
     chunk_size: int = 32,
-    eps: float = 1e-7,
-) -> float:
-    kernel = make_disk_kernel(roi_dilation_px) if roi_only else None
-    nll_sum = 0.0
-    pix_count = 0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Single-pass accumulation of float16 logit-difference counts (2 MB RAM).
+
+    PredictionArchive stores logits in float16, so binning `d = z_1 - z_0` onto the
+    65,536 IEEE-754 float16 bit patterns preserves archive precision while eliminating
+    ~50 redundant `.npz` decompressions during `minimize_scalar`.
+    """
+    kernel = make_disk_kernel(roi_dilation_px)
+    g_pos = np.zeros(65536, dtype=np.int64)
+    g_neg = np.zeros(65536, dtype=np.int64)
+    r_pos = np.zeros(65536, dtype=np.int64)
+    r_neg = np.zeros(65536, dtype=np.int64)
 
     for chunk in PredictionArchive.iter_chunks(
         oof_archive_path, chunk_size=chunk_size, load_logits=True, load_strength=False
     ):
         assert chunk.member_logits is not None
-        # Average logits across M members (M=1 for OOF) -> (B, 2, H, W)
-        mean_logits = chunk.member_logits.mean(axis=0)
-        p_fg = np.clip(apply_temperature_to_logits(mean_logits, temperature), eps, 1.0 - eps)
-        y = chunk.targets.astype(np.float32)
-        nll_map = -(y * np.log(p_fg) + (1.0 - y) * np.log(1.0 - p_fg))
+        mean_logits = chunk.member_logits.mean(axis=0)  # (B, 2, H, W) float32
+        diff = np.nan_to_num(
+            mean_logits[:, 1] - mean_logits[:, 0], nan=0.0, posinf=65000.0, neginf=-65000.0
+        )
+        idx = np.clip(diff, -65000.0, 65000.0).astype(np.float16).view(np.uint16)
+        y_pos = chunk.targets > 0
 
-        if roi_only and kernel is not None:
-            for i in range(len(y)):
-                roi = cv2.dilate(chunk.targets[i], kernel, iterations=1) > 0
-                if roi.any():
-                    nll_sum += float(nll_map[i][roi].sum())
-                    pix_count += int(roi.sum())
-        else:
-            nll_sum += float(nll_map.sum())
-            pix_count += int(nll_map.size)
+        g_pos += np.bincount(idx[y_pos].ravel(), minlength=65536)
+        g_neg += np.bincount(idx[~y_pos].ravel(), minlength=65536)
 
-    return nll_sum / max(pix_count, 1)
+        for i in range(len(chunk.targets)):
+            roi = cv2.dilate(chunk.targets[i], kernel, iterations=1) > 0
+            if roi.any():
+                idx_r = idx[i][roi]
+                yp_r = y_pos[i][roi]
+                r_pos += np.bincount(idx_r[yp_r], minlength=65536)
+                r_neg += np.bincount(idx_r[~yp_r], minlength=65536)
+
+    active = (g_pos + g_neg) > 0
+    d_vals = np.flatnonzero(active).astype(np.uint16).view(np.float16).astype(np.float64)
+    return d_vals, g_pos[active], g_neg[active], r_pos[active], r_neg[active]
+
+
+def _hist_nll(
+    d_vals: np.ndarray,
+    pos_cnt: np.ndarray,
+    neg_cnt: np.ndarray,
+    temperature: float,
+    eps: float = 1e-7,
+) -> float:
+    total = int(pos_cnt.sum() + neg_cnt.sum())
+    if total == 0:
+        return 0.0
+    t = max(float(temperature), 1e-4)
+    scaled = np.clip(d_vals / t, -40.0, 40.0)
+    p_fg = np.clip(1.0 / (1.0 + np.exp(-scaled)), eps, 1.0 - eps)
+    nll_sum = float(np.sum(pos_cnt * (-np.log(p_fg)) + neg_cnt * (-np.log(1.0 - p_fg))))
+    return nll_sum / float(total)
 
 
 def fit_temperature_oof(
@@ -74,17 +100,20 @@ def fit_temperature_oof(
     if not meta.get("has_logits", False):
         raise ValueError(f"Archive {path} does not contain member_logits required for Temperature Scaling")
 
-    raw_g = _streaming_nll(path, 1.0, roi_only=False, roi_dilation_px=roi_dilation_px)
-    raw_roi = _streaming_nll(path, 1.0, roi_only=True, roi_dilation_px=roi_dilation_px)
+    d_vals, g_pos, g_neg, r_pos, r_neg = _collect_logit_diff_histograms(
+        path, roi_dilation_px=roi_dilation_px
+    )
+    raw_g = _hist_nll(d_vals, g_pos, g_neg, 1.0)
+    raw_roi = _hist_nll(d_vals, r_pos, r_neg, 1.0)
 
     res_g = minimize_scalar(
-        lambda t: _streaming_nll(path, t, roi_only=False, roi_dilation_px=roi_dilation_px),
+        lambda t: _hist_nll(d_vals, g_pos, g_neg, t),
         bounds=bounds,
         method="bounded",
         options={"xatol": 1e-3, "maxiter": 40},
     )
     res_roi = minimize_scalar(
-        lambda t: _streaming_nll(path, t, roi_only=True, roi_dilation_px=roi_dilation_px),
+        lambda t: _hist_nll(d_vals, r_pos, r_neg, t),
         bounds=bounds,
         method="bounded",
         options={"xatol": 1e-3, "maxiter": 40},

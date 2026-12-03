@@ -124,8 +124,8 @@ class PredictionArchive:
                 raise ValueError(f"Invalid member_strength shape: {strength_f16.shape}")
             payload["member_strength"] = strength_f16
 
-        # Note: numpy appends .npz automatically if suffix != .npz, so use .tmp.npz
-        tmp = out.with_name(out.stem + ".tmp.npz")
+        # Note: numpy appends .npz automatically if suffix != .npz, so use PID-unique .tmp.npz
+        tmp = out.with_name(f"{out.stem}.{os.getpid()}.tmp.npz")
         saver = np.savez_compressed if compressed else np.savez
         saver(tmp, **payload)
         os.replace(tmp, out)

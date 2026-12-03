@@ -139,12 +139,26 @@ if [[ "${N_GPUS}" -ge 2 ]]; then
   gpu1_worker 1 > "${LOG_DIR}/gpu1.log" 2>&1 &
   PID1=$!
 
-  # Periodically print last line of each GPU log while both run so Kaggle notebook stays responsive
+  # Periodically print latest informative log line of each GPU while both run
+  last_status() {
+    local f="$1"
+    if [[ ! -f "$f" ]]; then
+      echo "starting"
+      return
+    fi
+    local line
+    line=$(grep -E '\| INFO|\[GPU|Exported|Queue complete' "$f" 2>/dev/null | tail -n 1 || true)
+    if [[ -n "$line" ]]; then
+      echo "$line"
+    else
+      tail -n 1 "$f" 2>/dev/null || echo "starting"
+    fi
+  }
   while kill -0 "${PID0}" 2>/dev/null || kill -0 "${PID1}" 2>/dev/null; do
     sleep 30
     echo "--- $(date -u '+%H:%M:%S UTC') progress heartbeat ---"
-    echo "  GPU0: $(tail -n 1 "${LOG_DIR}/gpu0.log" 2>/dev/null || echo starting)"
-    echo "  GPU1: $(tail -n 1 "${LOG_DIR}/gpu1.log" 2>/dev/null || echo starting)"
+    echo "  GPU0: $(last_status "${LOG_DIR}/gpu0.log")"
+    echo "  GPU1: $(last_status "${LOG_DIR}/gpu1.log")"
   done
 
   STATUS0=0; wait "${PID0}" || STATUS0=$?

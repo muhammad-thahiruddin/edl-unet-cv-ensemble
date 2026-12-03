@@ -17,7 +17,8 @@ from brain_uq.utils.io import PredictionArchive
 
 def _load_model_from_ckpt(ckpt_path: Path, model_cfg: dict[str, Any], device: torch.device):
     payload = torch.load(ckpt_path, map_location=device, weights_only=False)
-    mcfg = payload.get("model_cfg", model_cfg)
+    # Skip loading pretrained ImageNet weights since checkpoint state_dict overwrites all weights
+    mcfg = {**payload.get("model_cfg", model_cfg), "encoder_weights": None}
     model = build_model(mcfg).to(device)
     model.load_state_dict(payload["model_state_dict"])
     model.eval()
