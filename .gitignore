@@ -1,94 +1,62 @@
 # ---------------------------------------------------------------------
-# Byte-compiled / cache
+# Python byte-compiled / packaging / caches
 # ---------------------------------------------------------------------
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
-
-# ---------------------------------------------------------------------
-# Packaging / build
-# ---------------------------------------------------------------------
 build/
 dist/
 *.egg-info/
 .eggs/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
 # ---------------------------------------------------------------------
-# Virtual environments
+# Virtual environments & secrets
 # ---------------------------------------------------------------------
 .venv/
 venv/
 env/
 ENV/
-
-# ---------------------------------------------------------------------
-# Secrets -- NEVER commit tokens/keys. Kaggle/Colab secrets live outside
-# the repo (see docs/github_kaggle_colab_setup.md); this is a backstop
-# in case anyone ever pastes a token into a local .env by habit.
-# ---------------------------------------------------------------------
 .env
 *.token
 *_token.txt
 
 # ---------------------------------------------------------------------
-# Jupyter
+# Jupyter & OS / editor cruft
 # ---------------------------------------------------------------------
 .ipynb_checkpoints/
-
-# ---------------------------------------------------------------------
-# pytest / coverage
-# ---------------------------------------------------------------------
-.pytest_cache/
-.coverage
-htmlcov/
-
-# ---------------------------------------------------------------------
-# OS / editor cruft
-# ---------------------------------------------------------------------
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
 
 # ---------------------------------------------------------------------
-# Datasets -- never commit raw data (size + licensing). Each environment
-# (Kaggle input mount, Colab download, local copy) provides its own.
+# Raw datasets & local archives (never commit raw images or v1 dumps)
 # ---------------------------------------------------------------------
 data/*
 !data/.gitkeep
+archive/
 
 # ---------------------------------------------------------------------
-# Training artefacts -- deliberately GRANULAR, not a blanket
-# "ignore outputs/" rule:
-#
-#   EXCLUDED (large, regenerable by re-running training):
-#     - model checkpoints (*.pth, *.pt, *.ckpt)
-#     - zip/tar archives of results
-#
-#   KEPT (small, and this is what makes cross-environment work possible:
-#   train on Kaggle -> commit -> `git pull` on your laptop -> run
-#   scripts/generate_report_tables.py locally without re-training):
-#     - manifest.json / evaluation_manifest.json
-#     - fold_*_history.csv
-#     - *.png figures
-#     - logs/*.log
+# Large runtime artifacts (checkpoints, float16 prediction caches,
+# nnU-Net raw/preprocessed/results, intermediate audit caches).
+# Reproducible split manifests in splits/ ARE tracked in Git.
 # ---------------------------------------------------------------------
+artifacts/
 *.pth
 *.pt
 *.ckpt
 *.zip
 *.tar
 *.tar.gz
+*.rar
 
 # ---------------------------------------------------------------------
-# article/generated_tables.md IS committed on purpose (it's the
-# single-source-of-truth output of scripts/generate_report_tables.py --
-# reviewing its diffs over time is useful).
+# Internal working docs & manuscript drafts (local only)
 # ---------------------------------------------------------------------
-
 docs/
 article/
-outputs/
-outputs_new/
-

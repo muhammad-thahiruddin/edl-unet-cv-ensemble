@@ -1,154 +1,32 @@
-# cv_ensemble
+# `brain_uq` — Uncertainty Quantification Benchmark for 2D Brain Tumor MRI Segmentation
 
-EDL U-Net + 5-fold CV ensemble for brain tumor segmentation (BRISC2025)
-with dual uncertainty quantification (EDL vacuity + ensemble variance).
+Leakage-controlled empirical benchmark comparing Evidential Deep Learning (EDL), cross-validation ensembles, full-train deep ensembles, post-hoc calibrated softmax baselines, MC Dropout, test-time augmentation, and 2D nnU-Net v2 on deduplicated cluster-disjoint splits of BRISC2025, with realistic MRI artifact stress tests, tumor-free (`no_tumor`) false-positive evaluation, cross-plane shift analysis, and zero-shot external validation on BraTS 2021.
 
-Refactored from a single 42-cell notebook (`original_notebook.ipynb`) into this
-package. See `docs/refactor_plan.md` for the full rationale, the list of
-bugs fixed, and the new experiments added along the way. This README is
-the "how do I actually run it" companion to that plan.
+> **Version history:**
+> - **`v2-revision` (`brain_uq` v2.0):** Clean-slate architecture built for the IJIST major revision (manuscript IMA-26-04567).
+> - **`v1.0-ijist-initial-submission` (tag) / `archive/v1-submission` (branch):** Frozen snapshot of the initial submission codebase (`cv_ensemble` v0.1).
 
-## Install
+## Repository Layout
+
+- `src/brain_uq/` — Core Python package (data audit, unified aspect-ratio-preserving preprocessing, models, losses, resumable trainers, per-member inference, post-hoc OOF calibration, metrics, statistics, plotting, and LaTeX/Markdown table reporting).
+- `splits/` — Committed reproducibility manifests (`duplicate_audit.csv`, `splits_clean.csv`, `splits_final.json` for nnU-Net v2, `no_tumor_clean.csv`, `brats2021_eval.csv`, and `official_leakage_audit.json`).
+- `configs/` — Hierarchical YAML experiment configs (`base.yaml`, `session1_kl_sweep/`, `session2_benchmark/`).
+- `scripts/` — Numbered CLI entrypoints (`01`–`12`) and resumable cloud-GPU orchestrators (`run_gpu_session1.sh`, `run_gpu_session2.sh`).
+- `tests/` — CPU-runnable unit & 1-epoch end-to-end smoke test suite (`pytest`).
+
+## Installation
 
 ```bash
-pip install -e .
-# or, for running tests too:
+# Core + development tools (local CPU audit, tests, plotting)
 pip install -e ".[dev]"
+
+# Full cloud GPU environment (adds TorchIO/NiBabel, FLOPs benchmark, nnU-Net v2)
+pip install -e ".[dev,mri,bench,nnunet]"
 ```
 
-Everything also works without installing, since every script under
-`scripts/` inserts `src/` onto `sys.path` itself -- `pip install -e .` is
-just more convenient if you're importing `cv_ensemble` from your own
-scripts/notebooks elsewhere.
+> **Note for NVIDIA Blackwell GPUs (e.g., RTX 5060 Ti `sm_120`):** use a Docker environment with PyTorch >= 2.7 and CUDA >= 12.8.
 
-## Directory layout
+## Reproducibility & Artifacts
 
-```
-configs/            YAML configs -- the single source of truth (see below)
-src/cv_ensemble/     the package: data, models, losses, metrics, training,
-                     inference, evaluation, viz, utils
-scripts/             CLI entrypoints (see "Usage" below)
-tests/               pytest unit tests
-outputs/runs/<name>/ checkpoints, history CSVs, figures, manifest.json --
-                     created automatically per run, one folder per
-                     `run_name` in the config used
-article/             manuscript draft + article/generated_tables.md
-                     (auto-written by scripts/generate_report_tables.py)
-                     -- gitignored in this repo by choice (kept local-only)
-docs/                refactor_plan.md (the plan this refactor followed) +
-                     github_kaggle_colab_setup.md -- also gitignored by choice
-notebooks/runner.ipynb   single notebook that auto-detects Kaggle / Colab /
-                     Local and runs the right steps for each (see below)
-```
-
-## Usage
-
-**1. Train the main model:**
-```bash
-python scripts/train_cv.py --config configs/base.yaml
-```
-
-**2. Train the baseline (non-EDL) and the loss ablation grid** -- both
-required before the manuscript can claim EDL adds value (refactor plan
-§5.1, §5.2):
-```bash
-python scripts/run_baseline.py
-python scripts/run_ablation.py --skip-full   # full_edl == configs/base.yaml, already trained in step 1
-```
-
-**3. Run the full evaluation suite** (ID, cross-plane, OOD, calibration)
-for a trained run:
-```bash
-python scripts/evaluate_all.py --config configs/base.yaml
-```
-Add `--skip-cross-plane` for a quick pass -- cross-plane evaluation now
-trains a small k-fold set of models per source plane (refactor plan §4.4/
-§5.5), so it's the slowest step.
-
-**4. Generate manuscript tables from whatever runs exist so far:**
-```bash
-python scripts/generate_report_tables.py
-```
-Writes `article/generated_tables.md`. Re-run this any time -- it always
-reads straight from `outputs/runs/*/manifest.json` and
-`evaluation_manifest.json`, never from anything typed by hand. Copy its
-output into `article/article_draft.md` instead of retyping numbers; this
-is what prevents drift like the KL-anneal-epochs (50 vs 10) and
-early-stop-patience (15 vs 10) mismatches found in the original draft
-during review.
-
-**5. Run tests:**
-```bash
-pytest tests/ -v
-```
-
-## Running on Kaggle / Colab / Local
-
-`notebooks/runner.ipynb` is a single notebook that auto-detects which of
-the three it's running in (`google.colab` in `sys.modules` -> Colab;
-`/kaggle/input` or `KAGGLE_KERNEL_RUN_TYPE` present -> Kaggle; otherwise
-Local) and branches accordingly:
-
-- **Kaggle/Colab**: clones this repo fresh using a GitHub token read from
-  Kaggle Secrets / Colab Secrets (never typed into the notebook itself),
-  installs the package, trains/evaluates, and can optionally push small
-  results back to GitHub.
-- **Local**: assumes you already have this repo checked out and the
-  notebook is being opened from `notebooks/`, so it skips cloning/token
-  steps entirely and just runs training/evaluation in place.
-
-See `docs/github_kaggle_colab_setup.md` for the one-time setup (creating
-a GitHub Personal Access Token, adding it as a Kaggle/Colab secret).
-
-**Note:** since this repo's private on GitHub, remember GitHub's 100MB
-per-file hard limit -- `.gitignore` already excludes `*.pth`/`*.zip` so
-checkpoints and archives never get committed; they're regenerated by
-re-running training on whichever platform you're using.
-
-## Config
-
-`configs/base.yaml` is the main config, organised in readable groups
-(`model:`, `loss:`, `training:`, `data:`, ...). `config.py` flattens it at
-load time into the same flat-dict shape the original notebook's `CFG`
-used, so every ported function still does `cfg["img_size"]` etc.
-
-The other configs `extend: base.yaml` and override only what differs:
-
-| Config | Purpose |
-|---|---|
-| `base.yaml` | Main model: full EDL (Dice + Digamma + KL) |
-| `baseline_softmax_unet.yaml` | Non-EDL control condition (§5.1) |
-| `ablation_dice_only.yaml` | Ablation: Dice loss only |
-| `ablation_dice_digamma.yaml` | Ablation: Dice + Digamma, no KL |
-| `ablation_full_edl.yaml` | Same as base.yaml, kept explicit for the ablation grid |
-
-Whatever config a run actually used is saved verbatim to
-`outputs/runs/<run_name>/manifest.json` -- if you need to know exactly
-what settings produced a given result, look there, not in this README or
-in the paper draft.
-
-## Regression-checking against the original notebook
-
-The original `original_notebook.ipynb` runs already produced verified results
-(Fold 0-4 Dice: 0.9033, 0.9076, 0.8909, 0.8922, 0.9064 -- confirmed against
-`fold_*_history.csv` during review). After porting each module, the
-quickest sanity check is:
-
-```bash
-python scripts/train_cv.py --config configs/base.yaml
-```
-and compare the printed per-fold best Dice against those five numbers
-(same seed=42, same data, so they should match closely -- exact
-bit-identical reproduction isn't guaranteed across PyTorch/CUDA versions,
-but they should be within noise).
-
-## Known limitations (disclose in the manuscript, not fixable in code)
-
-- BRISC2025's official split does not publish a patient/scan identifier,
-  so patient-level leakage across folds cannot be fully ruled out --
-  `data.splits.check_potential_leakage` records what CAN be checked
-  (duplicate `sample_id` values) into every run's manifest.
-- Evaluation is 2D slice-based, not volumetric.
-- OOD evaluation uses synthetic Gaussian noise (`evaluation.ood`) unless
-  an external OOD folder or excluded tumor types are configured --
-  genuine multi-scanner OOD data is future work.
+- All revision design choices (KL weight & annealing sweep, post-hoc Temperature Scaling, aggregation choice, fusion controls, and Deep Ensemble stopping epochs) are locked strictly on out-of-fold validation predictions (`scripts/08_select_oof_protocol.py`); the clean test split is evaluated once at the end (`scripts/09_evaluate_test_suite.py`).
+- **Zenodo archive (trained checkpoints, splits, and seeds):** *DOI to be added upon final revision release (`v2.0-ijist-revision`).*
