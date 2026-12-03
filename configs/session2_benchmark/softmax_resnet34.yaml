@@ -7,5 +7,5 @@ model:
 loss:
   name: dice_ce
 inference:
-  save_member_logits: true
+  save_member_logits: false
   save_member_strength: false

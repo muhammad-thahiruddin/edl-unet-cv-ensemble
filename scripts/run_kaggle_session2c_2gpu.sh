@@ -193,6 +193,7 @@ CUDA_VISIBLE_DEVICES=0 python scripts/10_evaluate_shifts_external.py \
   --out-dir "${ARTIFACTS_ROOT}/eval_shifts" \
   --data-root "${DATA_ROOT}" \
   --override paths.artifacts_root="${ARTIFACTS_ROOT}" \
+  --cleanup-temp-archives \
   --require-torchio \
   "${SHIFT_EXTRA_ARGS[@]}" \
   "${BRATS_ARGS[@]}"

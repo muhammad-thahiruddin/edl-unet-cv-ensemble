@@ -75,6 +75,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--data-root", type=str, default=None)
     p.add_argument("--override", action="append", default=None)
     p.add_argument("--debug-max-samples", type=int, default=None, help="Optional slice cap for fast debug validation only")
+    p.add_argument("--cleanup-temp-archives", action="store_true", help="Delete per-shift/no_tumor .npz immediately after scoring to cap disk < 1 GB")
     p.add_argument("--require-torchio", action="store_true")
     return p.parse_args()
 
@@ -171,6 +172,8 @@ def main() -> None:
                     sh_sc.get("U_EDL_predreg"),
                 )
             v_shift_res[sname] = det
+            if args.cleanup_temp_archives and shift_npz.exists():
+                shift_npz.unlink()
         all_results["shifts_by_variant"][vname] = v_shift_res
 
         # 2. BRISC no_tumor false-positive & uncertainty audit (R5)
@@ -183,6 +186,10 @@ def main() -> None:
                 nt_ds = NoTumorDataset(nt_df, data_root=cfg["data"]["data_root"], img_size=int(cfg["data"]["img_size"]))
                 predict_ensemble(ckpts, cfg, nt_ds, nt_npz, split_name="no_tumor", mc_passes=mc_passes)
             all_results["no_tumor"][vname] = evaluate_no_tumor(nt_npz)
+            if args.cleanup_temp_archives and nt_npz.exists():
+                nt_npz.unlink()
+        # Write incremental checkpoint after each variant so partial progress is never lost
+        atomic_write_json(all_results, args.out_dir / "shifts_and_external_summary.json")
 
         # 3. External Zero-Shot BraTS 2021 evaluation (R15 / B6)
         if args.brats_root is not None and args.brats_csv.exists():
