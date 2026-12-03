@@ -1,6 +1,12 @@
 extends: ../base.yaml
 run_name: edl_resnet34
 experiment_group: benchmark
+# Controlled ResNet-34 backbone ablation matching locked Gate 3 TBraTS-2D loss
 model:
   encoder_name: resnet34
   architecture: edl_unet
+loss:
+  name: tbrats
+  kl_weight: 0.2
+  kl_anneal_epochs: 10
+  kl_anneal_mode: linear

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,7 @@ def run_deep_ensemble_training(
         scaler = torch.amp.GradScaler("cuda") if use_amp else None
 
         history_rows: list[dict[str, Any]] = []
+        max_batches = tr_cfg.get("debug_max_batches")
         t0 = time.perf_counter()
         for epoch in range(n_epochs):
             ep_t0 = time.perf_counter()
@@ -120,12 +122,17 @@ def run_deep_ensemble_training(
                 epoch=epoch,
                 amp=use_amp,
                 log_grad_norm=bool(tr_cfg.get("log_grad_norm", True)),
+                max_batches=max_batches,
             )
             scheduler.step()
             history_rows.append({"epoch": epoch, "epoch_sec": round(time.perf_counter() - ep_t0, 2), **tr_m})
+            logger.info(
+                "member=%d seed=%d ep=%02d/%02d | tr_loss=%.4f | %.1fs",
+                m_idx, seed, epoch, n_epochs - 1, tr_m["train_loss"], history_rows[-1]["epoch_sec"],
+            )
 
         wall_sec = round(time.perf_counter() - t0, 2)
-        tmp_ckpt = ckpt_path.with_suffix(".pth.tmp")
+        tmp_ckpt = ckpt_path.with_name(f"{ckpt_path.stem}.{os.getpid()}.tmp.pth")
         torch.save(
             {
                 "model_state_dict": model.state_dict(),

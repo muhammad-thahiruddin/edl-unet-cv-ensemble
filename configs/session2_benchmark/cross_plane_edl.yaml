@@ -1,6 +1,12 @@
 extends: ../base.yaml
 run_name: cross_plane_edl
 experiment_group: cross_plane
+# Locked Gate 3 TBraTS-2D loss for 3-fold x 3-plane cross-plane UQ study (R16)
+loss:
+  name: tbrats
+  kl_weight: 0.2
+  kl_anneal_epochs: 10
+  kl_anneal_mode: linear
 training:
   n_folds: 3
   seeds:

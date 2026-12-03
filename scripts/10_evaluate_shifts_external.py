@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import yaml
 
 from brain_uq.config import load_config
 from brain_uq.data.dataset import BRISCSegDataset, BraTS2021SliceDataset, NoTumorDataset
@@ -52,6 +53,14 @@ def _extract_scores_from_archive(
     return {k: np.asarray(v, dtype=np.float64) for k, v in out.items()}
 
 
+def _parse_overrides(pairs: list[str] | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for item in pairs or []:
+        k, v = item.split("=", 1)
+        out[k.strip()] = yaml.safe_load(v)
+    return out
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Evaluate OOD shifts, no_tumor, cross-plane, and BraTS 2021.")
     p.add_argument("--configs", type=Path, nargs="+", required=True, help="Experiment YAML configs to evaluate")
@@ -63,6 +72,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--cross-plane-config", type=Path, default=None)
     p.add_argument("--out-dir", type=Path, default=Path("artifacts/eval_shifts"))
     p.add_argument("--shifts", type=str, default=None, help="Optional comma-separated shift subset")
+    p.add_argument("--data-root", type=str, default=None)
+    p.add_argument("--override", action="append", default=None)
+    p.add_argument("--debug-max-samples", type=int, default=None, help="Optional slice cap for fast debug validation only")
     p.add_argument("--require-torchio", action="store_true")
     return p.parse_args()
 
@@ -82,8 +94,14 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     logger = setup_logger("eval_shifts", log_file=args.out_dir / "eval_shifts.log")
 
+    overrides = _parse_overrides(args.override)
+    if args.data_root is not None:
+        overrides["data.data_root"] = args.data_root
+
     splits_df = pd.read_csv(args.splits_csv)
     test_df = splits_df[splits_df["clean_split"] == "test"].reset_index(drop=True)
+    if args.debug_max_samples is not None:
+        test_df = test_df.iloc[: int(args.debug_max_samples)].reset_index(drop=True)
     shift_reg = build_shift_registry(require_torchio=args.require_torchio)
     if args.shifts:
         wanted = {s.strip() for s in args.shifts.split(",")}
@@ -92,7 +110,7 @@ def main() -> None:
     all_results: dict[str, Any] = {"shifts_by_variant": {}, "no_tumor": {}, "brats2021": {}}
 
     for cfg_path in args.configs:
-        cfg = load_config(cfg_path)
+        cfg = load_config(cfg_path, overrides=overrides)
         vname = cfg["run_name"]
         ckpts = [p for p in _ckpts_for_cfg(cfg) if p.exists()]
         clean_npz = args.pred_dir / vname / "test.npz"
@@ -100,7 +118,14 @@ def main() -> None:
             logger.warning("Skipping %s (missing clean test.npz or checkpoints)", vname)
             continue
 
+        mc_passes = (
+            int(cfg["inference"].get("mc_dropout_passes", 20))
+            if cfg["model"]["architecture"] == "mc_dropout_unet"
+            else 1
+        )
         clean_sc = _extract_scores_from_archive(clean_npz)
+        if args.debug_max_samples is not None:
+            clean_sc = {k: v[: len(test_df)] for k, v in clean_sc.items()}
         v_shift_res: dict[str, Any] = {}
 
         # 1. Synthetic Gaussian + Realistic MRI Artifacts + Contrast/Resolution
@@ -113,7 +138,9 @@ def main() -> None:
                     img_size=int(cfg["data"]["img_size"]),
                     shift_fn=sfn,
                 )
-                predict_ensemble(ckpts, cfg, ds_shift, shift_npz, split_name=f"shift_{sname}")
+                predict_ensemble(
+                    ckpts, cfg, ds_shift, shift_npz, split_name=f"shift_{sname}", mc_passes=mc_passes
+                )
             sh_sc = _extract_scores_from_archive(shift_npz)
 
             det: dict[str, Any] = {"shifted_per_image_dice_mean": float(sh_sc["dice"].mean())}
@@ -149,10 +176,12 @@ def main() -> None:
         # 2. BRISC no_tumor false-positive & uncertainty audit (R5)
         if args.no_tumor_csv.exists():
             nt_df = pd.read_csv(args.no_tumor_csv)
+            if args.debug_max_samples is not None:
+                nt_df = nt_df[nt_df["kept"].astype(bool)].iloc[: int(args.debug_max_samples)].reset_index(drop=True)
             nt_npz = args.out_dir / "no_tumor_archives" / f"{vname}_no_tumor.npz"
             if not nt_npz.exists():
                 nt_ds = NoTumorDataset(nt_df, data_root=cfg["data"]["data_root"], img_size=int(cfg["data"]["img_size"]))
-                predict_ensemble(ckpts, cfg, nt_ds, nt_npz, split_name="no_tumor")
+                predict_ensemble(ckpts, cfg, nt_ds, nt_npz, split_name="no_tumor", mc_passes=mc_passes)
             all_results["no_tumor"][vname] = evaluate_no_tumor(nt_npz)
 
         # 3. External Zero-Shot BraTS 2021 evaluation (R15 / B6)
@@ -181,7 +210,7 @@ def main() -> None:
 
     # 4. Cross-plane 3x3 3-model ensemble evaluation (R16)
     if args.cross_plane_config is not None and args.cross_plane_config.exists():
-        cp_cfg = load_config(args.cross_plane_config)
+        cp_cfg = load_config(args.cross_plane_config, overrides=overrides)
         cp_dir = Path(cp_cfg["paths"]["run_dir"])
         planes = list(cp_cfg.get("planes", ["ax", "co", "sa"]))
         archives_3x3: dict[tuple[str, str], Path] = {}
@@ -191,6 +220,8 @@ def main() -> None:
                 continue
             for tgt in planes:
                 tgt_df = test_df[test_df["plane"] == tgt].reset_index(drop=True)
+                if len(tgt_df) == 0:
+                    continue
                 out_p = args.out_dir / "cross_plane_archives" / f"{src}_to_{tgt}.npz"
                 if not out_p.exists():
                     tgt_ds = BRISCSegDataset(tgt_df, data_root=cp_cfg["data"]["data_root"], img_size=int(cp_cfg["data"]["img_size"]))

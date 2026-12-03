@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.stats import rankdata
 
 from brain_uq.inference.signals import (
     aggregate_image_scores,
@@ -272,6 +273,16 @@ def evaluate_variant_archive(
             for s in sig_names
         },
     }
+    # Zero-parameter dual-signal rank fusion on clean test (R4 / Isu 2; zero test label fitting)
+    if "U_EDL" in sig_names and "U_Ens" in sig_names:
+        for mode in ("whole", "predreg"):
+            r_dual = 0.5 * (
+                rankdata(per_img_df[f"U_EDL_{mode}"].values)
+                + rankdata(per_img_df[f"U_Ens_{mode}"].values)
+            ) / float(len(per_img_df))
+            sel_summary[f"slice_{mode}"]["F_rank_dual"] = compute_slice_risk_coverage(
+                per_img_df["dice"].values, r_dual
+            )
 
     return (
         {

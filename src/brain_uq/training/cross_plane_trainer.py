@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,10 @@ def run_cross_plane_training(
 
             f_seed = derive_seed(seed, fold_idx, salt=f"cross_plane_{plane}")
             seed_everything(f_seed)
+            logger.info(
+                "START cross_plane plane=%s fold=%d (derived_seed=%d, device=%s)",
+                plane, fold_idx, f_seed, dev,
+            )
 
             tr_sub = p_df[p_df["cp_fold"] != fold_idx].reset_index(drop=True)
             va_sub = p_df[p_df["cp_fold"] == fold_idx].reset_index(drop=True)
@@ -110,11 +115,16 @@ def run_cross_plane_training(
             best_epoch = 0
             no_improve = 0
             history_rows: list[dict[str, Any]] = []
+            max_batches = tr_cfg.get("debug_max_batches")
             t0 = time.perf_counter()
 
             for epoch in range(max_epochs):
-                tr_m = train_one_epoch(model, tr_loader, criterion, optimizer, scaler, dev, epoch, amp=use_amp)
-                va_m = validate_one_epoch(model, va_loader, criterion, dev, epoch, amp=use_amp)
+                tr_m = train_one_epoch(
+                    model, tr_loader, criterion, optimizer, scaler, dev, epoch, amp=use_amp, max_batches=max_batches
+                )
+                va_m = validate_one_epoch(
+                    model, va_loader, criterion, dev, epoch, amp=use_amp, max_batches=max_batches
+                )
                 scheduler.step()
                 history_rows.append({"epoch": epoch, **tr_m, **va_m})
                 cur = float(va_m[monitor_key])
@@ -122,7 +132,7 @@ def run_cross_plane_training(
                     best_metric = cur
                     best_epoch = epoch
                     no_improve = 0
-                    tmp = ckpt_path.with_suffix(".pth.tmp")
+                    tmp = ckpt_path.with_name(f"{ckpt_path.stem}.{os.getpid()}.tmp.pth")
                     torch.save(
                         {
                             "model_state_dict": model.state_dict(),
@@ -137,6 +147,10 @@ def run_cross_plane_training(
                     tmp.replace(ckpt_path)
                 else:
                     no_improve += 1
+                logger.info(
+                    "plane=%s fold=%d ep=%02d/%02d | tr_loss=%.4f | val_pi_dice=%.4f | best=%.4f@%02d",
+                    plane, fold_idx, epoch, max_epochs - 1, tr_m["train_loss"], cur, best_metric, best_epoch,
+                )
                 if no_improve >= patience:
                     break
 

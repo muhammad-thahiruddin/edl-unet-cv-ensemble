@@ -12,7 +12,8 @@ training:
   - 202
   - 303
   - 404
-  fixed_epochs: null
+  # Locked strictly from Session 1 OOF CV Gate (baseline_softmax_pvtv2; median best epoch = 24)
+  fixed_epochs: 24
 inference:
   save_member_logits: true
   save_member_strength: false

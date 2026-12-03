@@ -30,19 +30,23 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--nnunet-root", type=Path, default=Path("artifacts/nnunet"))
     p.add_argument("--splits-final-json", type=Path, default=Path("splits/splits_final.json"))
     p.add_argument("--pred-out-dir", type=Path, default=Path("artifacts/predictions/nnunetv2_2d"))
+    p.add_argument("--data-root", type=str, default=None)
+    p.add_argument("--trainer", type=str, default=None, help="Override nnU-Net trainer (e.g. nnUNetTrainer_1epoch)")
+    p.add_argument("--num-processes", type=int, default=2, help="Worker count for preprocess/predict/DA (safe for 4-core hosts)")
     return p.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    cfg = load_config(args.config)
+    overrides = {"data.data_root": args.data_root} if args.data_root else None
+    cfg = load_config(args.config, overrides=overrides)
     logger = setup_logger("nnunetv2_2d")
 
     nn = cfg["nnunet"]
     ds_id = int(nn["dataset_id"])
     ds_name = str(nn["dataset_name"])
     nn_conf = str(nn.get("configuration", "2d"))
-    trainer = str(nn.get("trainer", "nnUNetTrainer"))
+    trainer = str(args.trainer or nn.get("trainer", "nnUNetTrainer"))
     plans = str(nn.get("plans", "nnUNetPlans"))
 
     raw_dir = (args.nnunet_root / "nnUNet_raw").resolve()
@@ -55,6 +59,7 @@ def main() -> None:
     env["nnUNet_raw"] = str(raw_dir)
     env["nnUNet_preprocessed"] = str(prep_dir)
     env["nnUNet_results"] = str(res_dir)
+    env["nnUNet_n_proc_DA"] = str(max(1, int(args.num_processes)))
     folds = [int(x) for x in args.folds.split(",")]
 
     if args.step in ("all", "prepare"):
@@ -66,7 +71,17 @@ def main() -> None:
             dataset_name=ds_name,
             img_size=int(cfg["data"]["img_size"]),
         )
-        _run_cmd(["nnUNetv2_plan_and_preprocess", "-d", str(ds_id), "-c", nn_conf, "--verify_dataset_integrity"], env, logger)
+        _run_cmd(
+            [
+                "nnUNetv2_plan_and_preprocess",
+                "-d", str(ds_id),
+                "-c", nn_conf,
+                "-np", str(max(1, int(args.num_processes))),
+                "--verify_dataset_integrity",
+            ],
+            env,
+            logger,
+        )
         install_custom_splits_json(args.splits_final_json, prep_dir, ds_name)
         logger.info("Prepared %s and verified custom cluster-disjoint splits_final.json", ds_name)
 
@@ -99,6 +114,8 @@ def main() -> None:
                     "-f", str(f),
                     "-tr", trainer,
                     "-p", plans,
+                    "-npp", str(max(1, int(args.num_processes))),
+                    "-nps", str(max(1, int(args.num_processes))),
                     "--save_probabilities",
                 ],
                 env,

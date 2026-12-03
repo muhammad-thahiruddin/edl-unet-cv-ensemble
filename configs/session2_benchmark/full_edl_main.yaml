@@ -1,6 +1,12 @@
 extends: ../base.yaml
 run_name: full_edl_main
 experiment_group: benchmark
+# Locked strictly from Session 1 OOF CV Gate (artifacts/oof_gate/decision.json; R19)
+loss:
+  name: tbrats
+  kl_weight: 0.2
+  kl_anneal_epochs: 10
+  kl_anneal_mode: linear
 training:
   seeds:
   - 42
