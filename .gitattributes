@@ -1,0 +1,7 @@
+# Ensure Unix LF line endings for shell scripts deployed to Linux GPU hosts (vast.ai)
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.md text eol=lf

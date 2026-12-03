@@ -1,0 +1,11 @@
+extends: ../base.yaml
+run_name: deep_ens_edl_pvtv2
+experiment_group: deep_ensemble
+training:
+  seeds:
+  - 42
+  - 101
+  - 202
+  - 303
+  - 404
+  fixed_epochs: null

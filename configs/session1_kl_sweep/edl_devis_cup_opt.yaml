@@ -1,0 +1,8 @@
+extends: ../base.yaml
+run_name: s1_edl_devis_cup_opt
+experiment_group: kl_sweep
+loss:
+  name: devis_cup
+  kl_weight: 0.02
+  kl_anneal_epochs: 10
+  kl_anneal_mode: linear

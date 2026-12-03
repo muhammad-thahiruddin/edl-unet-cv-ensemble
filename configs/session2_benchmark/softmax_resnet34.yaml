@@ -1,0 +1,11 @@
+extends: ../base.yaml
+run_name: softmax_resnet34
+experiment_group: benchmark
+model:
+  encoder_name: resnet34
+  architecture: softmax_unet
+loss:
+  name: dice_ce
+inference:
+  save_member_logits: true
+  save_member_strength: false

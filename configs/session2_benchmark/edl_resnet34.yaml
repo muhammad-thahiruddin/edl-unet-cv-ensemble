@@ -1,0 +1,6 @@
+extends: ../base.yaml
+run_name: edl_resnet34
+experiment_group: benchmark
+model:
+  encoder_name: resnet34
+  architecture: edl_unet

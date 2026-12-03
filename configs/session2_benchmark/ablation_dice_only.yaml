@@ -1,0 +1,7 @@
+extends: ../base.yaml
+run_name: ablation_dice_only
+experiment_group: benchmark
+loss:
+  name: edl
+  digamma_weight: 0.0
+  kl_weight: 0.0

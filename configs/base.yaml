@@ -1,0 +1,79 @@
+run_name: "base"
+extends: null
+experiment_group: "benchmark"
+
+data:
+  data_root: "data/brisc2025_full"
+  splits_csv: "splits/splits_clean.csv"
+  no_tumor_csv: "splits/no_tumor_clean.csv"
+  brats_csv: "splits/brats2021_eval.csv"
+  img_size: 256
+  cache_in_ram: true
+  num_workers: 4
+  pin_memory: true
+
+augmentation:
+  horizontal_flip_p: 0.5
+  vertical_flip_p: 0.0
+  rotate90_p: 0.0
+  affine_p: 0.5
+  affine_scale: [0.85, 1.15]
+  affine_translate_percent: [-0.10, 0.10]
+  affine_rotate_deg: [-15.0, 15.0]
+  brightness_contrast_p: 0.3
+  gaussian_blur_p: 0.2
+
+model:
+  architecture: "edl_unet"
+  encoder_name: "tu-pvt_v2_b2"
+  encoder_weights: "imagenet"
+  in_channels: 3
+  num_classes: 2
+  edl_activation: "softplus"
+  mc_dropout_p: 0.1
+
+loss:
+  name: "edl"
+  dice_weight: 1.0
+  dice_smooth: 1.0
+  digamma_weight: 1.0
+  kl_weight: 1.0
+  kl_anneal_epochs: 10
+  kl_anneal_mode: "linear"
+  ce_weight: 1.0
+
+training:
+  n_folds: 5
+  seeds: [42]
+  batch_size: 16
+  max_epochs: 50
+  fixed_epochs: null
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+  early_stop_patience: 10
+  early_stop_min_delta: 1.0e-4
+  early_stop_metric: "val_per_image_dice"
+  amp: true
+  log_grad_norm: true
+
+inference:
+  save_member_logits: false
+  save_member_strength: true
+  mc_dropout_passes: 20
+  tta_modes: ["orig", "hflip", "vflip", "hvflip"]
+
+evaluation:
+  roi_dilation_px: 10
+  boundary_band_px: 5
+  predreg_dilation_px: 5
+  calibration_bins: 10
+  coverages: [1.0, 0.9, 0.8, 0.7, 0.5, 0.3, 0.1]
+  tost_margin_dice: 0.010
+  bootstrap_n_iter: 10000
+  bootstrap_seed: 42
+  ood_gaussian_sigmas: [0.05, 0.10, 0.20, 0.50]
+
+paths:
+  artifacts_root: "artifacts"
+  run_dir: "artifacts/runs/{run_name}"

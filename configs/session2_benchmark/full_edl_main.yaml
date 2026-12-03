@@ -1,0 +1,8 @@
+extends: ../base.yaml
+run_name: full_edl_main
+experiment_group: benchmark
+training:
+  seeds:
+  - 42
+  - 123
+  - 2026

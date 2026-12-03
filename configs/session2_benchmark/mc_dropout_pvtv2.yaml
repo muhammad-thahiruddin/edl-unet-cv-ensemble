@@ -1,0 +1,12 @@
+extends: ../base.yaml
+run_name: mc_dropout_pvtv2
+experiment_group: benchmark
+model:
+  architecture: mc_dropout_unet
+  mc_dropout_p: 0.1
+loss:
+  name: dice_ce
+inference:
+  save_member_logits: false
+  save_member_strength: false
+  mc_dropout_passes: 20
