@@ -46,8 +46,9 @@ def main() -> None:
     ds_id = int(nn["dataset_id"])
     ds_name = str(nn["dataset_name"])
     nn_conf = str(nn.get("configuration", "2d"))
+    planner = str(nn.get("planner", "nnUNetPlannerResEncM"))
     trainer = str(args.trainer or nn.get("trainer", "nnUNetTrainer"))
-    plans = str(nn.get("plans", "nnUNetPlans"))
+    plans = str(nn.get("plans", "nnUNetResEncUNetMPlans"))
 
     raw_dir = (args.nnunet_root / "nnUNet_raw").resolve()
     prep_dir = (args.nnunet_root / "nnUNet_preprocessed").resolve()
@@ -76,6 +77,7 @@ def main() -> None:
                 "nnUNetv2_plan_and_preprocess",
                 "-d", str(ds_id),
                 "-c", nn_conf,
+                "-pl", planner,
                 "-np", str(max(1, int(args.num_processes))),
                 "--verify_dataset_integrity",
             ],
