@@ -5,9 +5,9 @@ nnunet:
   dataset_id: 501
   dataset_name: Dataset501_BRISC2D
   configuration: 2d
-  # Official nnU-Net Revisited (Isensee et al., 2024) ResEnc-M preset (ideal for 16 GB T4)
+  # Official nnU-Net Revisited (Isensee et al., 2024) ResEnc-M preset (bs=50, 250 iters/ep -> 100 ep = 626 full dataset passes)
   planner: nnUNetPlannerResEncM
-  trainer: nnUNetTrainer
+  trainer: nnUNetTrainer_100epochs
   plans: nnUNetResEncUNetMPlans
-  epochs: 1000
+  epochs: 100
   save_probabilities: true
