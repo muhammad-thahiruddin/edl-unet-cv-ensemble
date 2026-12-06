@@ -148,7 +148,7 @@ class BraTS2021SliceDataset(Dataset):
         if suffixes.endswith(".nii") or suffixes.endswith(".nii.gz"):
             import nibabel as nib
 
-            vol = np.asarray(nib.load(str(path)).dataobj)
+            vol = nib.load(str(path)).get_fdata(dtype=np.float32)
             idx = int(slice_idx) if slice_idx is not None else vol.shape[2] // 2
             return np.rot90(vol[:, :, idx])
         if suffixes.endswith(".npy"):

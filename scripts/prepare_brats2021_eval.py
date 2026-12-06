@@ -44,9 +44,9 @@ def _load_nii_from_bytes(raw_bytes: bytes, suffix: str = ".nii.gz") -> np.ndarra
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw_bytes)
-        # Copy array into memory before closing/unlinking file handle (cross-platform safe)
+        # Copy array into memory via nibabel's NumPy-2-safe get_fdata() before unlinking
         img = nib.load(tmp_path)
-        return np.array(img.dataobj)
+        return np.asarray(img.get_fdata(dtype=np.float32), dtype=np.float32).copy()
     finally:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
