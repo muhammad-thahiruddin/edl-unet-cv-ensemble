@@ -144,3 +144,39 @@ def test_tost_cluster_bootstrap_holm_and_delong():
     dl = delong_roc_test(y, s_strong, s_weak)
     assert dl["auc_a"] > dl["auc_b"] + 0.20
     assert dl["p_value"] < 1e-4
+
+
+def test_cross_plane_matrix_3x3(tmp_path):
+    from brain_uq.metrics.ood_and_shift import evaluate_cross_plane_matrix
+    from brain_uq.utils.io import PredictionArchive
+
+    rng = np.random.default_rng(7)
+    archives = {}
+    planes = ("ax", "co", "sa")
+    for src in planes:
+        for tgt in planes:
+            n, h, w = 4, 32, 32
+            gt = np.zeros((n, h, w), dtype=np.uint8)
+            gt[:, 8:24, 8:24] = 1
+            # Higher accuracy & lower uncertainty on in-plane (src == tgt) than off-plane
+            p = np.full((3, n, h, w), 0.05 if src == tgt else 0.25, dtype=np.float32)
+            p[:, :, 8:24, 8:24] = 0.90 if src == tgt else 0.55
+            p = np.clip(p + rng.normal(0, 0.02, p.shape), 0.01, 0.99).astype(np.float32)
+            strength = np.full((3, n, h, w), 20.0 if src == tgt else 5.0, dtype=np.float32)
+            out_p = tmp_path / f"{src}_to_{tgt}.npz"
+            PredictionArchive.save(
+                out_p,
+                [f"{tgt}_{i}" for i in range(n)],
+                gt,
+                p,
+                {"split": f"cp_{src}_to_{tgt}", "variant": "cp", "is_edl": True},
+                member_strength=strength,
+            )
+            archives[(src, tgt)] = out_p
+
+    res = evaluate_cross_plane_matrix(archives, roi_radius=4, predreg_dilation_px=2)
+    assert len(res["cells"]) == 9
+    assert "ax->co" in res["cells"]
+    assert res["cells"]["ax->co"]["drop_vs_target_inplane_pp"] <= 0.0
+    assert res["cells"]["ax->co"]["off_plane_detection_auroc"]["U_EDL_whole"] > 0.8
+    assert np.isfinite(res["off_diagonal_mean_per_image_dice"])

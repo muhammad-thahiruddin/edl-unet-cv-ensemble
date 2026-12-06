@@ -222,7 +222,7 @@ def evaluate_cross_plane_matrix(
     # Compute target-relative transfer drops & off-plane detection AUROC (R16)
     off_diag_dices: list[float] = []
     off_diag_drops_pp: list[float] = []
-    for (src, tgt), cell in cells.items():
+    for cell in cells.values():
         s_p, t_p = cell["source_plane"], cell["target_plane"]
         tgt_in_key = f"{t_p}->{t_p}"
         src_in_key = f"{s_p}->{s_p}"
