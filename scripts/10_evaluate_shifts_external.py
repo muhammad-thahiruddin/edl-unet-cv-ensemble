@@ -198,10 +198,12 @@ def main() -> None:
                 raise RuntimeError("BraTS 2021 overlap guard triggered: max_cos_to_brisc >= 0.85")
             brats_res: dict[str, Any] = {}
             for seq, sub_b in bdf.groupby("sequence"):
+                if args.debug_max_samples is not None:
+                    sub_b = sub_b.iloc[: int(args.debug_max_samples)].reset_index(drop=True)
                 b_npz = args.out_dir / "brats_archives" / f"{vname}_{seq}.npz"
                 if not b_npz.exists():
                     b_ds = BraTS2021SliceDataset(sub_b, brats_root=args.brats_root, img_size=int(cfg["data"]["img_size"]))
-                    predict_ensemble(ckpts, cfg, b_ds, b_npz, split_name=f"brats2021_{seq}")
+                    predict_ensemble(ckpts, cfg, b_ds, b_npz, split_name=f"brats2021_{seq}", mc_passes=mc_passes)
                 b_sc = _extract_scores_from_archive(b_npz)
                 seq_entry: dict[str, Any] = {
                     "n_slices": int(len(sub_b)),
@@ -209,11 +211,23 @@ def main() -> None:
                     "per_image_dice_sd": float(b_sc["dice"].std(ddof=1)) if len(b_sc["dice"]) > 1 else 0.0,
                     "per_image_dice_median": float(np.median(b_sc["dice"])),
                 }
-                for skey in ("U_EDL_whole", "U_Ens_whole", "H_total_whole", "one_minus_conf_whole"):
+                for skey in ("U_EDL_whole", "U_Ens_whole", "H_total_whole", "MI_whole", "one_minus_conf_whole", "U_EDL_predreg", "H_total_predreg"):
                     if skey in clean_sc and skey in b_sc:
                         seq_entry[f"ood_auroc_{skey}"] = evaluate_ood_detection(clean_sc[skey], b_sc[skey])["auroc"]
+                if "S_mean_whole" in clean_sc and "U_EDL_whole" in clean_sc:
+                    seq_entry["strength_vacuity_shift"] = summarize_strength_vacuity_shift(
+                        clean_sc["S_mean_whole"],
+                        clean_sc["U_EDL_whole"],
+                        b_sc["S_mean_whole"],
+                        b_sc["U_EDL_whole"],
+                        clean_sc.get("U_EDL_predreg"),
+                        b_sc.get("U_EDL_predreg"),
+                    )
                 brats_res[str(seq)] = seq_entry
+                if args.cleanup_temp_archives and b_npz.exists():
+                    b_npz.unlink()
             all_results["brats2021"][vname] = brats_res
+            atomic_write_json(all_results, args.out_dir / "shifts_and_external_summary.json")
 
     # 4. Cross-plane 3x3 3-model ensemble evaluation (R16)
     if args.cross_plane_config is not None and args.cross_plane_config.exists():

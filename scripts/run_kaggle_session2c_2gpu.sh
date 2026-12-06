@@ -181,7 +181,8 @@ python scripts/09_evaluate_test_suite.py \
 echo "=== [2C] Step 4/5: Realistic Shifts (TorchIO), no_tumor, Cross-Plane 3x3 & Optional BraTS ==="
 BRATS_ARGS=()
 if [[ -n "${BRATS_ROOT}" ]]; then
-  BRATS_ARGS=(--brats-root "${BRATS_ROOT}")
+  BRATS_CSV="${BRATS_CSV:-${ARTIFACTS_ROOT}/eval_shifts/brats2021_eval.csv}"
+  BRATS_ARGS=(--brats-root "${BRATS_ROOT}" --brats-csv "${BRATS_CSV}")
 fi
 CUDA_VISIBLE_DEVICES=0 python scripts/10_evaluate_shifts_external.py \
   --configs configs/session2_benchmark/full_edl_main.yaml \
