@@ -132,32 +132,32 @@ def predict_ensemble(
     uids: list[str] = []
     targets = np.empty((n, img_size, img_size), dtype=np.uint8)
 
+    # Single-pass DataLoader iteration: avoids re-applying expensive CPU shifts (e.g. TorchIO)
+    # M or M*T (100x for MC Dropout!) times while holding <= 5 eval models (~600 MB VRAM).
+    models = [_load_model_from_ckpt(ckpt, cfg["model"], dev) for ckpt in ckpts]
     if mc_passes > 1:
-        # MC Dropout: average across folds for each stochastic pass t = 0..T-1 -> shape (T, N, H, W)
-        # (Alternatively for a single fold ckpt, exact T stochastic passes)
+        for mdl in models:
+            set_mc_dropout_eval_mode(mdl)
         m_out = int(mc_passes)
         member_probs = np.zeros((m_out, n, img_size, img_size), dtype=np.float32)
-        for ckpt_idx, ckpt in enumerate(ckpts):
-            model = _load_model_from_ckpt(ckpt, cfg["model"], dev)
-            set_mc_dropout_eval_mode(model)
-            for t in range(m_out):
-                cursor = 0
-                for batch in loader:
-                    imgs = batch["image"].to(dev, non_blocking=True)
-                    if ckpt_idx == 0 and t == 0:
-                        b_uids = list(batch["sample_uid"])
-                        uids.extend(b_uids)
-                        targets[cursor : cursor + len(b_uids)] = batch["mask"].numpy().astype(np.uint8)
+        cursor = 0
+        for batch in loader:
+            imgs = batch["image"].to(dev, non_blocking=True)
+            b_uids = list(batch["sample_uid"])
+            b = len(b_uids)
+            uids.extend(b_uids)
+            targets[cursor : cursor + b] = batch["mask"].numpy().astype(np.uint8)
+            for mdl in models:
+                for t in range(m_out):
                     with torch.amp.autocast(device_type=dev.type, enabled=use_amp):
-                        out = model(imgs)
-                    b = imgs.shape[0]
+                        out = mdl(imgs)
                     member_probs[t, cursor : cursor + b] += out["probs"][:, 1].float().cpu().numpy()
-                    cursor += b
-        member_probs = (member_probs / float(len(ckpts))).astype(np.float16)
+            cursor += b
+        member_probs = (member_probs / float(len(models))).astype(np.float16)
         member_logits = None
         member_strength = None
     else:
-        m_out = len(ckpts)
+        m_out = len(models)
         member_probs = np.empty((m_out, n, img_size, img_size), dtype=np.float16)
         member_logits = (
             np.empty((m_out, n, 2, img_size, img_size), dtype=np.float16) if save_logits else None
@@ -165,18 +165,16 @@ def predict_ensemble(
         member_strength = (
             np.empty((m_out, n, img_size, img_size), dtype=np.float16) if save_strength else None
         )
-        for m_idx, ckpt in enumerate(ckpts):
-            model = _load_model_from_ckpt(ckpt, cfg["model"], dev)
-            cursor = 0
-            for batch in loader:
-                imgs = batch["image"].to(dev, non_blocking=True)
-                if m_idx == 0:
-                    b_uids = list(batch["sample_uid"])
-                    uids.extend(b_uids)
-                    targets[cursor : cursor + len(b_uids)] = batch["mask"].numpy().astype(np.uint8)
+        cursor = 0
+        for batch in loader:
+            imgs = batch["image"].to(dev, non_blocking=True)
+            b_uids = list(batch["sample_uid"])
+            b = len(b_uids)
+            uids.extend(b_uids)
+            targets[cursor : cursor + b] = batch["mask"].numpy().astype(np.uint8)
+            for m_idx, mdl in enumerate(models):
                 with torch.amp.autocast(device_type=dev.type, enabled=use_amp):
-                    out = model(imgs)
-                b = imgs.shape[0]
+                    out = mdl(imgs)
                 member_probs[m_idx, cursor : cursor + b] = (
                     out["probs"][:, 1].float().cpu().numpy().astype(np.float16)
                 )
@@ -188,7 +186,10 @@ def predict_ensemble(
                     member_strength[m_idx, cursor : cursor + b] = (
                         out["strength"][:, 0].float().cpu().numpy().astype(np.float16)
                     )
-                cursor += b
+            cursor += b
+    del models
+    if dev.type == "cuda":
+        torch.cuda.empty_cache()
 
     meta = {
         "variant": cfg["run_name"],

@@ -112,3 +112,8 @@ def test_predreg_fallback_and_ensemble_size_subsets():
 
     subsets = enumerate_ensemble_size_subsets(5)
     assert [len(subsets[m]) for m in range(1, 6)] == [5, 10, 10, 5, 1]
+
+    # Guard against O(2^M) blowup for MC Dropout T=20
+    subsets_20 = enumerate_ensemble_size_subsets(20)
+    assert sum(len(v) for v in subsets_20.values()) <= 10
+    assert 1 in subsets_20 and 20 in subsets_20

@@ -94,9 +94,21 @@ def aggregate_image_scores(
     return scores, used_fallback
 
 
-def enumerate_ensemble_size_subsets(m_total: int = 5) -> dict[int, list[tuple[int, ...]]]:
-    """Return all C(M, m) index combinations for ensemble-size ablation m = 1..M (R9)."""
-    return {
-        m: list(itertools.combinations(range(m_total), m))
-        for m in range(1, int(m_total) + 1)
-    }
+def enumerate_ensemble_size_subsets(
+    m_total: int = 5,
+    max_exact_m: int = 6,
+) -> dict[int, list[tuple[int, ...]]]:
+    """Return index combinations for ensemble-size ablation m = 1..M (R9).
+
+    For M <= 6 (e.g. 5-fold CV / 5-seed Deep Ensemble / 4-way TTA), enumerates all exact
+    C(M, m) subsets. For large stochastic ensembles (e.g. MC Dropout T=20), evaluates
+    deterministic prefix milestones (1, 2, 5, 10, 15, M) to avoid O(2^M) combinatorial blowup.
+    """
+    mt = int(m_total)
+    if mt <= max_exact_m:
+        return {
+            m: list(itertools.combinations(range(mt), m))
+            for m in range(1, mt + 1)
+        }
+    milestones = sorted({m for m in (1, 2, 5, 10, 15, mt) if 1 <= m <= mt})
+    return {m: [tuple(range(m))] for m in milestones}

@@ -130,7 +130,8 @@ def main() -> None:
         v_shift_res: dict[str, Any] = {}
 
         # 1. Synthetic Gaussian + Realistic MRI Artifacts + Contrast/Resolution
-        for sname, sfn in shift_reg.items():
+        for s_idx, (sname, sfn) in enumerate(shift_reg.items(), start=1):
+            logger.info("Variant %s | shift %d/%d: %s", vname, s_idx, len(shift_reg), sname)
             shift_npz = args.out_dir / "shift_archives" / vname / f"{sname}.npz"
             if not shift_npz.exists():
                 ds_shift = BRISCSegDataset(
