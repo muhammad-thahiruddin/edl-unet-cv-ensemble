@@ -1,0 +1,8 @@
+extends: ../base.yaml
+run_name: s1_edl_anneal_1
+experiment_group: kl_sweep
+loss:
+  name: edl
+  kl_weight: 1.0
+  kl_anneal_epochs: 1
+  kl_anneal_mode: none

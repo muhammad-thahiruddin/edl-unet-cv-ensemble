@@ -1,0 +1,9 @@
+extends: ../base.yaml
+run_name: ablation_dice_digamma
+experiment_group: benchmark
+# Controlled component ablation matching locked Gate 3 TBraTS-2D (adaptive Dice + digamma, no KL)
+loss:
+  name: tbrats
+  dice_weight: 1.0
+  digamma_weight: 1.0
+  kl_weight: 0.0

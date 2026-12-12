@@ -1,56 +1,79 @@
-# Base configuration -- equivalent to CFG dict in the old notebook.
-# Every run writes its FULLY RESOLVED copy of this file next to its results
-# (see utils/manifest.py) so the manuscript text can be generated from it
-# instead of being retyped by hand.
+run_name: "base"
+extends: null
+experiment_group: "benchmark"
 
-run_name: "full_edl"
+data:
+  data_root: "data/brisc2025_full"
+  splits_csv: "splits/splits_clean.csv"
+  no_tumor_csv: "splits/no_tumor_clean.csv"
+  brats_csv: "splits/brats2021_eval.csv"
+  img_size: 256
+  cache_in_ram: true
+  num_workers: 4
+  pin_memory: true
+
+augmentation:
+  horizontal_flip_p: 0.5
+  vertical_flip_p: 0.0
+  rotate90_p: 0.0
+  affine_p: 0.5
+  affine_scale: [0.85, 1.15]
+  affine_translate_percent: [-0.10, 0.10]
+  affine_rotate_deg: [-15.0, 15.0]
+  brightness_contrast_p: 0.3
+  gaussian_blur_p: 0.2
 
 model:
-  encoder_name: "tu-pvt_v2_b2"   # timm backbone via SMP ('tu-' prefix)
+  architecture: "edl_unet"
+  encoder_name: "tu-pvt_v2_b2"
   encoder_weights: "imagenet"
   in_channels: 3
   num_classes: 2
-  img_size: 256
-  edl_activation: "softplus"     # evidence = softplus(logits) + 1 -> alpha >= 1
-  architecture: "edl_unet"       # "edl_unet" | "baseline_unet" (see §5.1 ablation)
+  edl_activation: "softplus"
+  mc_dropout_p: 0.1
 
 loss:
+  name: "edl"
   dice_weight: 1.0
-  digamma_weight: 1.0            # set to 0.0 for the "Dice-only" ablation
-  kl_weight: 1.0                 # set to 0.0 for the "Dice+Digamma" ablation
-  kl_anneal_epochs: 10           # NOTE: manuscript text must say 10, not 50 (see refactor plan #10)
+  dice_smooth: 1.0
+  digamma_weight: 1.0
+  kl_weight: 1.0
+  kl_anneal_epochs: 10
+  kl_anneal_mode: "linear"
+  ce_weight: 1.0
 
 training:
   n_folds: 5
+  seeds: [42]
   batch_size: 16
-  epochs: 50
+  max_epochs: 50
+  fixed_epochs: null
   lr: 1.0e-4
   weight_decay: 1.0e-4
-  scheduler: "CosineAnnealingLR"
-  early_stop_patience: 10        # NOTE: manuscript text must say 10, not 15 (see refactor plan #10)
+  scheduler: "cosine"
+  early_stop_patience: 10
   early_stop_min_delta: 1.0e-4
-  num_workers: 0
-  seed: 42
-
-data:
-  data_root: "/kaggle/input/datasets/briscdataset/brisc2025/brisc2025/segmentation_task"
-  train_img_dir: "${data.data_root}/train/images"
-  train_mask_dir: "${data.data_root}/train/masks"
-  test_img_dir: "${data.data_root}/test/images"
-  test_mask_dir: "${data.data_root}/test/masks"
-  ood_data_dir: "data/ood"
-  exclude_tumor_types: []        # e.g. ["pi"] to hold out pituitary as OOD
-
-paths:
-  save_dir: "outputs/runs/${run_name}"
+  early_stop_metric: "val_per_image_dice"
+  amp: true
+  log_grad_norm: true
 
 inference:
-  infer_mode: "ensemble"         # "best_single" | "ensemble"
+  save_member_logits: false
+  save_member_strength: true
+  mc_dropout_passes: 20
+  tta_modes: ["orig", "hflip", "vflip", "hvflip"]
 
 evaluation:
-  ood_noise_levels: [0.05, 0.10, 0.20, 0.50]
-  rejection_thresholds: [0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9]
-  calibration_n_bins: 15
+  roi_dilation_px: 10
+  boundary_band_px: 5
+  predreg_dilation_px: 5
+  calibration_bins: 10
+  coverages: [1.0, 0.9, 0.8, 0.7, 0.5, 0.3, 0.1]
+  tost_margin_dice: 0.010
   bootstrap_n_iter: 10000
   bootstrap_seed: 42
-  boundary_band_px: 5            # dilation radius for boundary-restricted correlation (see §5.4)
+  ood_gaussian_sigmas: [0.05, 0.10, 0.20, 0.50]
+
+paths:
+  artifacts_root: "artifacts"
+  run_dir: "{artifacts_root}/runs/{run_name}"

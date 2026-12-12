@@ -1,154 +1,82 @@
-# cv_ensemble
+# `brain_uq` — Evidential Deep Learning and Ensemble Uncertainty Quantification for 2D Brain Tumor MRI Segmentation
 
-EDL U-Net + 5-fold CV ensemble for brain tumor segmentation (BRISC2025)
-with dual uncertainty quantification (EDL vacuity + ensemble variance).
+Official code and reproducibility repository for the manuscript:
 
-Refactored from a single 42-cell notebook (`original_notebook.ipynb`) into this
-package. See `docs/refactor_plan.md` for the full rationale, the list of
-bugs fixed, and the new experiments added along the way. This README is
-the "how do I actually run it" companion to that plan.
+> **Evidential Deep Learning and Ensemble Uncertainty Quantification for 2D Brain Tumor MRI Segmentation: An Overlap-Controlled Benchmark**
+> Muhammad Thahiruddin, Moh. Fajar, Amaliyatul Hasanah, and Moh. Kholid
+> *International Journal of Imaging Systems and Technology* (IJIST, Wiley; Manuscript ID: `IMA-26-04567`, Round 1 Major Revision).
 
-## Install
+---
+
+## Overview
+
+This repository provides a leakage-controlled benchmark comparing **Evidential Deep Learning (EDL, TBraTS-2D)**, **5-fold cross-validation ensembles**, **full-train 5-seed Deep Ensembles**, **out-of-fold (OOF) post-hoc temperature scaling**, **MC Dropout ($T=20$)**, **4-way flip TTA**, **ResNet-34 CNN controls**, and **5-fold 2D nnU-Net v2 (ResEnc-M)** on identical deduplicated, flip-invariant MobileNetV3 cluster-disjoint splits of **BRISC** (Figshare DOI: `10.6084/m9.figshare.30533120`), alongside:
+
+- **1,197 unique tumor-free (`no_tumor`) slices** for false-positive rate and FP-vs-TN uncertainty auditing;
+- **21 deterministic shift regimes** (Gaussian noise, four TorchIO MRI physics artifacts $\times 3$ severities, gamma contrast, $2\times/4\times$ downsampling);
+- **$3 \times 3$ cross-plane generalization and off-plane UQ** (3-fold plane-specific ensembles); and
+- **Zero-shot external validation on BraTS 2021** (148 qualifying patients, 885 axial slices across T1ce, FLAIR, and T2 with verified zero overlap: $\max s_{ij} = 0.7158 < 0.85$).
+
+> **Version history:**
+> - **`v2.0-ijist-revision` (`v2-revision` branch, `brain_uq` v2.0):** Clean-slate codebase, cluster-disjoint splits, OOF selection gate, and complete benchmark for the IJIST Round 1 Major Revision.
+> - **`v1.0-ijist-initial-submission` (tag) / `archive/v1-submission` (branch):** Frozen snapshot of the initial submission codebase (`cv_ensemble` v0.1).
+
+---
+
+## Key Clean-Split Benchmark Results (`N = 623` Test Slices, 344 Clusters)
+
+| Method (5-fold CV unless noted) | Per-Image Dice | Pooled Dice | $\mathrm{ECE}_G$ | $\mathrm{ECE}_{\mathrm{ROI}}$ | $\mathrm{NLL}_{\mathrm{ROI}}$ | $\mathrm{AURC}_p$ | QU-BraTS |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Full EDL (TBraTS-2D, seed 42)** | $0.8256 \pm 0.1631$ | 0.8544 | 0.0556 | 0.0236 | 0.2683 | **0.1125** ($U_{\mathrm{EDL}}$) / 0.1163 ($H$) | **0.9238** ($U_{\mathrm{Ens}}$) |
+| Full EDL (5-seed Deep Ensemble) | $0.8244 \pm 0.1625$ | 0.8519 | 0.0575 | 0.0264 | 0.2757 | 0.1144 ($U_{\mathrm{EDL}}$) / 0.1182 ($H$) | **0.9250** ($U_{\mathrm{Ens}}$) |
+| Baseline (Softmax + Dice + CE) | $0.8243 \pm 0.1753$ | 0.8541 | 0.0026 | 0.0605 | 0.3246 | 0.1458 ($H$) | 0.9158 ($U_{\mathrm{Ens}}$) |
+| Baseline + TS ($T_{\mathrm{tumor}} = 2.5410$) | $0.8235 \pm 0.1775$ | 0.8538 | 0.0314 | **0.0224** | **0.2493** | 0.1515 ($H$) | 0.8224 ($H$) |
+| MC Dropout ($T=20$) | **$0.8296 \pm 0.1603$** | 0.8580 | 0.0025 | 0.0586 | 0.3149 | 0.1244 ($H$) | 0.8928 ($H$) |
+| 2D nnU-Net v2 (ResEnc-M) | $0.8278 \pm 0.1699$ | 0.8568 | 0.0036 | 0.0743 | 0.4419 | 0.1310 ($H$) | 0.9208 ($U_{\mathrm{Ens}}$) |
+| ResNet-34 (EDL) | $0.8162 \pm 0.1791$ | 0.8528 | 0.0542 | 0.0266 | 0.2701 | 0.1569 ($H$) | 0.8556 ($H$) |
+
+- **Zero-shot BraTS 2021 (Full EDL):** T1ce Dice `0.8517` (OOD AUROC `0.6128`), FLAIR Dice `0.6755` (OOD AUROC `0.7618`), T2 Dice `0.5971` (OOD AUROC `0.8264`).
+- **MRI Motion Shift (Moderate):** Full EDL $U_{\mathrm{EDL}}$ OOD AUROC `0.6610` vs. Baseline Softmax $H$ `0.4490` and MC Dropout $H$ `0.4395` (DeLong $p = 6.3 \times 10^{-20}$ vs. $U_{\mathrm{Ens}}$).
+- **Tumor-Free (`no_tumor`, `N = 1,197`):** Slice FPR `65.16%` (Full EDL) vs. `52.88%` (Baseline Softmax), with FP-vs-TN AUROC `0.8052` ($U_{\mathrm{EDL}}$) / `0.8297` ($1 - \bar{p}_{\max}$).
+
+---
+
+## Repository Layout
+
+- `src/brain_uq/` — Core Python package (two-stage deduplication & flip-invariant MobileNetV3 clustering, unified aspect-ratio-preserving preprocessing, models, TBraTS-2D/EDL/Softmax losses, resumable trainers, per-member inference, post-hoc OOF temperature scaling, 100%-pixel streaming metrics, TOST & cluster-bootstrap statistics, Okabe–Ito plotting, and LaTeX/Markdown table generators).
+- `splits/` — Committed deterministic reproducibility manifests:
+  - `duplicate_audit.csv` — Complete 4,793-slice BRISC deduplication & empirical mask-consistency audit (1,676 excluded redundant copies).
+  - `splits_clean.csv` — Deduplicated, flip-invariant cluster-disjoint BRISC split (3,117 tumor-bearing slices; 1,723 clusters; 2,494 train across 5 folds / 623 test).
+  - `splits_final.json` — Exact 5-fold CV split synchronized directly into 2D nnU-Net v2.
+  - `no_tumor_clean.csv` — 1,197 deduplicated BRISC tumor-free slices (zero overlap with segmentation slices).
+  - `brats2021_eval.csv` — 885 zero-shot external BraTS 2021 slices (148 patients $\times$ T1ce/FLAIR/T2) with per-slice `max_cos_to_brisc`.
+  - `official_leakage_audit.json` — Official-split overlap stratification audit ($-11.14$ pp EDL / $-11.44$ pp Softmax Dice drop, $3.18\times$–$4.39\times$ epistemic variance ratio).
+- `configs/` — Hierarchical YAML configs (`base.yaml`, `session1_kl_sweep/`, `session2_benchmark/`).
+- `scripts/` — Numbered CLI entrypoints (`01`–`12`) and resumable dual-GPU runner scripts.
+- `notebooks/` — Clean Kaggle template runner notebooks (`kaggle_session*.ipynb`).
+- `tests/` — CPU-runnable unit & 1-epoch end-to-end smoke test suite (`pytest`).
+
+---
+
+## Installation & Testing
 
 ```bash
-pip install -e .
-# or, for running tests too:
+# Core + development tools (local CPU audit, unit tests, figure & table generation)
 pip install -e ".[dev]"
+
+# Full cloud GPU environment (adds TorchIO/NiBabel, fvcore FLOPs benchmark, nnU-Net v2)
+pip install -e ".[dev,mri,bench,nnunet]"
+
+# Run full unit & smoke test suite
+pytest -q
 ```
 
-Everything also works without installing, since every script under
-`scripts/` inserts `src/` onto `sys.path` itself -- `pip install -e .` is
-just more convenient if you're importing `cv_ensemble` from your own
-scripts/notebooks elsewhere.
+> **Note for NVIDIA Blackwell GPUs (e.g., RTX 5060 Ti `sm_120`):** use a Docker environment with PyTorch >= 2.7 and CUDA >= 12.8.
 
-## Directory layout
+---
 
-```
-configs/            YAML configs -- the single source of truth (see below)
-src/cv_ensemble/     the package: data, models, losses, metrics, training,
-                     inference, evaluation, viz, utils
-scripts/             CLI entrypoints (see "Usage" below)
-tests/               pytest unit tests
-outputs/runs/<name>/ checkpoints, history CSVs, figures, manifest.json --
-                     created automatically per run, one folder per
-                     `run_name` in the config used
-article/             manuscript draft + article/generated_tables.md
-                     (auto-written by scripts/generate_report_tables.py)
-                     -- gitignored in this repo by choice (kept local-only)
-docs/                refactor_plan.md (the plan this refactor followed) +
-                     github_kaggle_colab_setup.md -- also gitignored by choice
-notebooks/runner.ipynb   single notebook that auto-detects Kaggle / Colab /
-                     Local and runs the right steps for each (see below)
-```
+## Reproducibility & Data Availability
 
-## Usage
-
-**1. Train the main model:**
-```bash
-python scripts/train_cv.py --config configs/base.yaml
-```
-
-**2. Train the baseline (non-EDL) and the loss ablation grid** -- both
-required before the manuscript can claim EDL adds value (refactor plan
-§5.1, §5.2):
-```bash
-python scripts/run_baseline.py
-python scripts/run_ablation.py --skip-full   # full_edl == configs/base.yaml, already trained in step 1
-```
-
-**3. Run the full evaluation suite** (ID, cross-plane, OOD, calibration)
-for a trained run:
-```bash
-python scripts/evaluate_all.py --config configs/base.yaml
-```
-Add `--skip-cross-plane` for a quick pass -- cross-plane evaluation now
-trains a small k-fold set of models per source plane (refactor plan §4.4/
-§5.5), so it's the slowest step.
-
-**4. Generate manuscript tables from whatever runs exist so far:**
-```bash
-python scripts/generate_report_tables.py
-```
-Writes `article/generated_tables.md`. Re-run this any time -- it always
-reads straight from `outputs/runs/*/manifest.json` and
-`evaluation_manifest.json`, never from anything typed by hand. Copy its
-output into `article/article_draft.md` instead of retyping numbers; this
-is what prevents drift like the KL-anneal-epochs (50 vs 10) and
-early-stop-patience (15 vs 10) mismatches found in the original draft
-during review.
-
-**5. Run tests:**
-```bash
-pytest tests/ -v
-```
-
-## Running on Kaggle / Colab / Local
-
-`notebooks/runner.ipynb` is a single notebook that auto-detects which of
-the three it's running in (`google.colab` in `sys.modules` -> Colab;
-`/kaggle/input` or `KAGGLE_KERNEL_RUN_TYPE` present -> Kaggle; otherwise
-Local) and branches accordingly:
-
-- **Kaggle/Colab**: clones this repo fresh using a GitHub token read from
-  Kaggle Secrets / Colab Secrets (never typed into the notebook itself),
-  installs the package, trains/evaluates, and can optionally push small
-  results back to GitHub.
-- **Local**: assumes you already have this repo checked out and the
-  notebook is being opened from `notebooks/`, so it skips cloning/token
-  steps entirely and just runs training/evaluation in place.
-
-See `docs/github_kaggle_colab_setup.md` for the one-time setup (creating
-a GitHub Personal Access Token, adding it as a Kaggle/Colab secret).
-
-**Note:** since this repo's private on GitHub, remember GitHub's 100MB
-per-file hard limit -- `.gitignore` already excludes `*.pth`/`*.zip` so
-checkpoints and archives never get committed; they're regenerated by
-re-running training on whichever platform you're using.
-
-## Config
-
-`configs/base.yaml` is the main config, organised in readable groups
-(`model:`, `loss:`, `training:`, `data:`, ...). `config.py` flattens it at
-load time into the same flat-dict shape the original notebook's `CFG`
-used, so every ported function still does `cfg["img_size"]` etc.
-
-The other configs `extend: base.yaml` and override only what differs:
-
-| Config | Purpose |
-|---|---|
-| `base.yaml` | Main model: full EDL (Dice + Digamma + KL) |
-| `baseline_softmax_unet.yaml` | Non-EDL control condition (§5.1) |
-| `ablation_dice_only.yaml` | Ablation: Dice loss only |
-| `ablation_dice_digamma.yaml` | Ablation: Dice + Digamma, no KL |
-| `ablation_full_edl.yaml` | Same as base.yaml, kept explicit for the ablation grid |
-
-Whatever config a run actually used is saved verbatim to
-`outputs/runs/<run_name>/manifest.json` -- if you need to know exactly
-what settings produced a given result, look there, not in this README or
-in the paper draft.
-
-## Regression-checking against the original notebook
-
-The original `original_notebook.ipynb` runs already produced verified results
-(Fold 0-4 Dice: 0.9033, 0.9076, 0.8909, 0.8922, 0.9064 -- confirmed against
-`fold_*_history.csv` during review). After porting each module, the
-quickest sanity check is:
-
-```bash
-python scripts/train_cv.py --config configs/base.yaml
-```
-and compare the printed per-fold best Dice against those five numbers
-(same seed=42, same data, so they should match closely -- exact
-bit-identical reproduction isn't guaranteed across PyTorch/CUDA versions,
-but they should be within noise).
-
-## Known limitations (disclose in the manuscript, not fixable in code)
-
-- BRISC2025's official split does not publish a patient/scan identifier,
-  so patient-level leakage across folds cannot be fully ruled out --
-  `data.splits.check_potential_leakage` records what CAN be checked
-  (duplicate `sample_id` values) into every run's manifest.
-- Evaluation is 2D slice-based, not volumetric.
-- OOD evaluation uses synthetic Gaussian noise (`evaluation.ood`) unless
-  an external OOD folder or excluded tumor types are configured --
-  genuine multi-scanner OOD data is future work.
+- All model-selection decisions (KL weight & annealing sweep, TBraTS-2D selection, OOF temperature scalars $T_{\mathrm{global}} = 1.3880$ and $T_{\mathrm{tumor}} = 2.5410$, spatial aggregation, fusion controls, and Deep Ensemble fixed epoch budgets: 35 EDL / 24 Softmax) are locked strictly via the programmatic OOF selection gate (`scripts/08_select_oof_protocol.py`) prior to a single final evaluation on the held-out clean test set (`scripts/09_evaluate_test_suite.py`).
+- **Source datasets:** BRISC (Figshare DOI `10.6084/m9.figshare.30533120`, CC BY 4.0) and RSNA-ASNR-MICCAI BraTS 2021 (Synapse/Kaggle).
+- **Zenodo archival:** Permanent archival of trained checkpoints and split tables will be linked upon publication alongside GitHub release tag `v2.0-ijist-revision`.

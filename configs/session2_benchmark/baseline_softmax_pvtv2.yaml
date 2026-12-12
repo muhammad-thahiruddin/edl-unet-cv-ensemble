@@ -1,0 +1,10 @@
+extends: ../base.yaml
+run_name: baseline_softmax_pvtv2
+experiment_group: benchmark
+model:
+  architecture: softmax_unet
+loss:
+  name: dice_ce
+inference:
+  save_member_logits: true
+  save_member_strength: false

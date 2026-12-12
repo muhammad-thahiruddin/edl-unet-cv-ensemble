@@ -1,0 +1,13 @@
+extends: ../base.yaml
+run_name: nnunetv2_2d
+experiment_group: nnunet
+nnunet:
+  dataset_id: 501
+  dataset_name: Dataset501_BRISC2D
+  configuration: 2d
+  # Official nnU-Net Revisited (Isensee et al., 2024) ResEnc-M preset (bs=50, 250 iters/ep -> 100 ep = 626 full dataset passes)
+  planner: nnUNetPlannerResEncM
+  trainer: nnUNetTrainer_100epochs
+  plans: nnUNetResEncUNetMPlans
+  epochs: 100
+  save_probabilities: true

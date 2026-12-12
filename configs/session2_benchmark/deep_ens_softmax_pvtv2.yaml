@@ -1,0 +1,19 @@
+extends: ../base.yaml
+run_name: deep_ens_softmax_pvtv2
+experiment_group: deep_ensemble
+model:
+  architecture: softmax_unet
+loss:
+  name: dice_ce
+training:
+  seeds:
+  - 42
+  - 101
+  - 202
+  - 303
+  - 404
+  # Locked strictly from Session 1 OOF CV Gate (baseline_softmax_pvtv2; median best epoch = 24)
+  fixed_epochs: 24
+inference:
+  save_member_logits: false
+  save_member_strength: false

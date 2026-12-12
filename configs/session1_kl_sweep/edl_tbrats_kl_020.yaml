@@ -1,0 +1,8 @@
+extends: ../base.yaml
+run_name: s1_edl_tbrats_kl_020
+experiment_group: kl_sweep
+loss:
+  name: tbrats
+  kl_weight: 0.2
+  kl_anneal_epochs: 10
+  kl_anneal_mode: linear
