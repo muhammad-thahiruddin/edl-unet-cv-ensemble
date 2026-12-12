@@ -46,18 +46,18 @@ def plot_calibration_reliability(
         brier_val = res.get(f"brier_{region}", float("nan"))
         color = OKABE_ITO[idx % len(OKABE_ITO)]
 
-        lbl = f"{display_method(variant)} (ECE={ece_val:.3f}, Brier={brier_val:.3f})"
+        lbl = f"{display_method(variant)} (ECE={ece_val:.4f}, Brier={brier_val:.4f})"
         valid = np.isfinite(conf) & np.isfinite(acc)
         ax_rel.plot(conf[valid], acc[valid], marker="o", markersize=4.0, linewidth=1.6, color=color, label=lbl)
 
         offset = (idx - 0.5 * (n_v - 1)) * bar_w
-        ax_cnt.bar(centers + offset, np.maximum(cnt, 1.0), width=bar_w * 0.9, color=color, alpha=0.7)
+        ax_cnt.bar(centers + offset, np.maximum(cnt, 1.0), width=bar_w * 0.9, color=color, alpha=0.75)
 
     ax_rel.set_ylabel("Empirical Accuracy")
     ax_rel.set_xlim(0.5, 1.0)
     ax_rel.set_ylim(0.45, 1.02)
-    ax_rel.set_title(f"Reliability Diagram on Fixed Dilated-GT ROI ({region.upper()}, 10 bins on [0.5, 1.0])")
-    ax_rel.legend(frameon=False, loc="lower right", fontsize=7.5)
+    ax_rel.set_title(r"Reliability Diagram on Fixed Dilated-GT ROI ($\mathcal{M}_{\mathrm{ROI}}$, 10 bins on $[0.5, 1.0]$)")
+    ax_rel.legend(frameon=True, facecolor="white", framealpha=0.90, edgecolor="none", loc="upper left", fontsize=7.1)
 
     ax_cnt.set_yscale("log")
     ax_cnt.set_xlabel("Predicted Confidence")

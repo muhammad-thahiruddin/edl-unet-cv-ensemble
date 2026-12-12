@@ -56,7 +56,9 @@ artifacts/
 *.rar
 
 # ---------------------------------------------------------------------
-# Internal working docs & manuscript drafts (local only)
+# Internal working docs, executed Kaggle exports, & manuscript drafts
 # ---------------------------------------------------------------------
 docs/
 article/
+.licenses/
+notebooks/brain-uq*.ipynb

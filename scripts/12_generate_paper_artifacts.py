@@ -43,8 +43,8 @@ def main() -> None:
     fig_dir.mkdir(parents=True, exist_ok=True)
     logger = setup_logger("generate_paper_artifacts")
 
-    # 1. All Markdown + LaTeX tables
-    tables = generate_all_tables(args.eval_dir, args.splits_dir, args.out_dir)
+    # 1. All Markdown + LaTeX tables (Main USG.cls + Supplementary Material)
+    tables = generate_all_tables(args.eval_dir, args.splits_dir, args.out_dir, shifts_dir=args.shifts_dir)
     logger.info("Generated %d table files under %s", len(tables), args.out_dir)
 
     # 2. Fig. 2: Training curves (survival-bias free)
@@ -60,6 +60,8 @@ def main() -> None:
     # 3. Fig. 3: Curated 6-row qualitative grid (3 typical incl. pituitary + 3 failures)
     pi_csv = args.eval_dir / f"per_image_{args.main_variant}.csv"
     main_npz = args.pred_dir / args.main_variant / "test.npz"
+    if not main_npz.exists():
+        main_npz = args.pred_dir / args.main_variant / "curated6_test.npz"
     splits_csv = args.splits_dir / "splits_clean.csv"
     if pi_csv.exists() and main_npz.exists() and splits_csv.exists():
         pi_df = pd.read_csv(pi_csv)
@@ -90,52 +92,120 @@ def main() -> None:
         plot_predictions_grid(curated, samples_data, args.data_root, fig_dir / "fig_3_predictions_grid")
         logger.info("Rendered Fig. 3 (curated 6-row grid)")
 
-    # 4. Fig. 4 (Calibration) & Fig. 5 (Selective prediction 2-panel)
+    # 4. Fig. 4 (Calibration: 6 key representative methods) & Fig. 5 (Selective prediction 2-panel)
     ts_json = args.eval_dir / "test_suite_summary.json"
     if ts_json.exists():
         ts = json.loads(ts_json.read_text(encoding="utf-8"))
         variants = ts.get("variants", {})
-        cal_dict = {k: v["calibration"] for k, v in variants.items() if "calibration" in v}
+        cal_order = [
+            "full_edl_main",
+            "deep_ens_edl_pvtv2",
+            "baseline_softmax_pvtv2",
+            "baseline_softmax_pvtv2_ts_tumor",
+            "mc_dropout_pvtv2",
+            "nnunetv2_2d",
+        ]
+        cal_dict = {k: variants[k]["calibration"] for k in cal_order if k in variants and "calibration" in variants[k]}
         if cal_dict:
             plot_calibration_reliability(cal_dict, fig_dir / "fig_4_calibration_roi", region="roi")
             logger.info("Rendered Fig. 4 (10-bin calibration ROI + log counts)")
 
+        slice_specs = [
+            ("full_edl_main", "U_EDL"),
+            ("full_edl_main", "H_total"),
+            ("mc_dropout_pvtv2", "H_total"),
+            ("nnunetv2_2d", "H_total"),
+            ("baseline_softmax_pvtv2", "H_total"),
+            ("baseline_softmax_pvtv2_ts_tumor", "H_total"),
+        ]
+        pixel_specs = [
+            ("full_edl_main", "H_total"),
+            ("full_edl_main", "U_EDL"),
+            ("full_edl_main", "U_Ens"),
+            ("baseline_softmax_pvtv2", "H_total"),
+        ]
         slice_curves: dict[str, Any] = {}
+        for vkey, skey in slice_specs:
+            sel = variants.get(vkey, {}).get("selective_prediction", {})
+            if skey in sel.get("slice_predreg", {}):
+                slice_curves[f"{vkey}::{skey}"] = sel["slice_predreg"][skey]
         pixel_audit: dict[str, Any] = {}
-        for vkey, vdata in variants.items():
-            sel = vdata.get("selective_prediction", {})
-            for skey in ("H_total", "U_EDL", "U_Ens"):
-                if skey in sel.get("slice_whole", {}):
-                    slice_curves[f"{vkey}::{skey}"] = sel["slice_whole"][skey]
-                    pixel_audit[f"{vkey}::{skey}"] = sel["pixel_rejection_audit"][skey]
-                    if len(slice_curves) >= 6:
-                        break
+        for vkey, skey in pixel_specs:
+            sel = variants.get(vkey, {}).get("selective_prediction", {})
+            if skey in sel.get("pixel_rejection_audit", {}):
+                pixel_audit[f"{vkey}::{skey}"] = sel["pixel_rejection_audit"][skey]
         if slice_curves:
             plot_selective_prediction(slice_curves, pixel_audit, fig_dir / "fig_5_selective_prediction")
             logger.info("Rendered Fig. 5 (2-panel selective prediction)")
 
-    # 5. Fig. 6: OOD & Shift
+    # 5. Fig. 6: OOD & Shift (curated publication panels)
     sh_json = args.shifts_dir / "shifts_and_external_summary.json"
     if sh_json.exists():
         sh = json.loads(sh_json.read_text(encoding="utf-8"))
+        sbv = sh.get("shifts_by_variant", {})
+        brats = sh.get("brats2021", {})
+
+        gauss_specs = [
+            ("full_edl_main", "U_EDL"),
+            ("full_edl_main", "U_Ens"),
+            ("deep_ens_edl_pvtv2", "U_EDL"),
+            ("baseline_softmax_pvtv2", "H_total"),
+            ("mc_dropout_pvtv2", "H_total"),
+        ]
         gauss_map: dict[str, dict[str, float]] = {}
+        for vkey, sig in gauss_specs:
+            smap = sbv.get(vkey, {})
+            for sig_str in ("0.05", "0.10", "0.20", "0.50"):
+                sname = f"gaussian_sigma_{sig_str}"
+                if sname in smap and f"{sig}_whole" in smap[sname]:
+                    gauss_map.setdefault(f"{vkey}::{sig}", {})[sig_str] = smap[sname][f"{sig}_whole"]["auroc"]
+
+        art_shifts = [
+            "mri_bias_field_severe",
+            "mri_motion_mild",
+            "mri_motion_moderate",
+            "mri_ghosting_severe",
+            "mri_spike_severe",
+            "resolution_down_4x",
+        ]
+        art_specs = [
+            ("full_edl_main", "U_EDL"),
+            ("full_edl_main", "H_total"),
+            ("baseline_softmax_pvtv2", "H_total"),
+            ("mc_dropout_pvtv2", "H_total"),
+        ]
         art_map: dict[str, dict[str, float]] = {}
-        sv_summary = None
-        for vkey, smap in sh.get("shifts_by_variant", {}).items():
-            for sname, sdata in smap.items():
-                if sname.startswith("gaussian_sigma_"):
-                    sig_str = sname.replace("gaussian_sigma_", "")
-                    for sig_k in ("U_EDL_whole", "U_Ens_whole", "H_total_whole"):
-                        if sig_k in sdata:
-                            gauss_map.setdefault(f"{vkey}::{sig_k.replace('_whole','')}", {})[sig_str] = sdata[sig_k]["auroc"]
-                    if sv_summary is None and "strength_vacuity_shift" in sdata and sig_str == "0.50":
-                        sv_summary = sdata["strength_vacuity_shift"]
-                elif sname.startswith("mri_"):
-                    for sig_k in ("U_EDL_whole", "H_total_whole"):
-                        if sig_k in sdata:
-                            art_map.setdefault(f"{vkey}::{sig_k.replace('_whole','')}", {})[sname] = sdata[sig_k]["auroc"]
+        for vkey, sig in art_specs:
+            smap = sbv.get(vkey, {})
+            row_map: dict[str, float] = {}
+            for sn in art_shifts:
+                if sn in smap and f"{sig}_whole" in smap[sn]:
+                    row_map[sn] = smap[sn][f"{sig}_whole"]["auroc"]
+            for bseq in ("flair", "t2"):
+                bkey = f"ood_auroc_{sig}_whole"
+                if bseq in brats.get(vkey, {}) and bkey in brats[vkey][bseq]:
+                    row_map[f"brats_{bseq}"] = brats[vkey][bseq][bkey]
+            if row_map:
+                art_map[f"{vkey}::{sig}"] = row_map
+
+        # Empirical vacuity regimes for Panel (b)
+        fe_sh = sbv.get("full_edl_main", {})
+        fe_br = brats.get("full_edl_main", {})
+        vac_regimes: dict[str, dict[str, Any]] = {}
+        if "gaussian_sigma_0.20" in fe_sh:
+            sv0 = fe_sh["gaussian_sigma_0.20"]["strength_vacuity_shift"]
+            vac_regimes["Clean"] = {"u_whole": sv0["clean_u_whole"], "u_predreg": sv0["clean_u_predreg"]}
+            vac_regimes["Motion\n(Mod.)"] = {
+                "u_whole": fe_sh["mri_motion_moderate"]["strength_vacuity_shift"]["shifted_u_whole"],
+                "u_predreg": fe_sh["mri_motion_moderate"]["strength_vacuity_shift"]["shifted_u_predreg"],
+            }
+            vac_regimes["Gauss\n$\\sigma=0.20$"] = {"u_whole": sv0["shifted_u_whole"], "u_predreg": sv0["shifted_u_predreg"]}
+            if "t2" in fe_br:
+                svt = fe_br["t2"]["strength_vacuity_shift"]
+                vac_regimes["BraTS\nT2"] = {"u_whole": svt["shifted_u_whole"], "u_predreg": svt["shifted_u_predreg"]}
+
         if gauss_map:
-            plot_ood_and_shift(gauss_map, art_map, sv_summary, fig_dir / "fig_6_ood_shift")
+            plot_ood_and_shift(gauss_map, art_map, vac_regimes or None, fig_dir / "fig_6_ood_shift")
             logger.info("Rendered Fig. 6 (OOD & shift)")
 
     # 6. KL Sensitivity Figure (from OOF Gate)

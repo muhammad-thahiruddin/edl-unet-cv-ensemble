@@ -65,23 +65,25 @@ def plot_predictions_grid(
     has_edl = all("U_EDL" in s and s["U_EDL"] is not None for s in samples_data)
     sig_cols = (["U_EDL", "U_Ens", "H_total"] if has_edl else ["U_Ens", "H_total"])
     col_titles = (
-        ["Input MRI", "Ground Truth", "Prediction", "U_EDL (Vacuity)", "U_Ens (Variance)", "Entropy (H)"]
+        ["Input MRI", "Ground Truth", "Prediction", r"Vacuity ($U_{\mathrm{EDL}}$)", r"Variance ($U_{\mathrm{Ens}}$)", r"Entropy ($H$)"]
         if has_edl
-        else ["Input MRI", "Ground Truth", "Prediction", "U_Ens (Variance)", "Entropy (H)"]
+        else ["Input MRI", "Ground Truth", "Prediction", r"Variance ($U_{\mathrm{Ens}}$)", r"Entropy ($H$)"]
     )
     n_cols = len(col_titles)
 
-    # Fixed uniform vmax per uncertainty column across ALL rows (99th percentile, R2)
+    # Fixed uniform vmax per uncertainty column across ALL rows (99.5th percentile, R2)
     col_vmax: dict[str, float] = {}
     for sk in sig_cols:
         all_vals = np.concatenate([np.asarray(s[sk]).ravel() for s in samples_data])
         vmax = float(np.percentile(all_vals, 99.5))
         col_vmax[sk] = max(vmax, 1e-4)
 
-    fig, axes = plt.subplots(n_rows, n_cols, figsize=(1.55 * n_cols, 1.55 * n_rows + 0.6), dpi=300)
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(7.2, 7.6), dpi=300)
     if n_rows == 1:
         axes = axes[None, :]
 
+    tt_names = {"gl": "Glioma", "me": "Meningioma", "pi": "Pituitary"}
+    pl_names = {"ax": "Ax", "co": "Co", "sa": "Sa"}
     ims_for_cbar: dict[str, Any] = {}
     for r_i in range(n_rows):
         row = rows_meta.iloc[r_i]
@@ -95,18 +97,24 @@ def plot_predictions_grid(
         axes[r_i, 1].imshow(img256, cmap="gray")
         axes[r_i, 1].contour(gt, levels=[0.5], colors="#00E676", linewidths=1.0)
         axes[r_i, 2].imshow(img256, cmap="gray")
-        axes[r_i, 2].contour(gt, levels=[0.5], colors="#00E676", linewidths=0.8, linestyles="--")
-        axes[r_i, 2].contour(pred, levels=[0.5], colors="#FF5252", linewidths=1.0)
+        axes[r_i, 2].contour(gt, levels=[0.5], colors="#00E676", linewidths=0.85, linestyles="--")
+        if pred.sum() > 0:
+            axes[r_i, 2].contour(pred, levels=[0.5], colors="#FF5252", linewidths=1.0)
 
-        # Row annotation placed inside lower-left badge (NEVER overlapping column headers, R10)
-        tag = f"{str(row['tumor_type']).upper()}/{str(row['plane']).upper()} | Dice={sd['dice']:.3f}"
+        tt_lbl = tt_names.get(str(row["tumor_type"]), str(row["tumor_type"]).upper())
+        pl_lbl = pl_names.get(str(row["plane"]), str(row["plane"]).upper())
+        grp = "Typical" if r_i < 3 else "Failure"
+        axes[r_i, 0].set_ylabel(f"{grp}\n{tt_lbl} ({pl_lbl})", fontsize=7.5, labelpad=4)
+
+        # Dice badge placed inside lower-left corner (NEVER overlapping headers, R10)
+        tag = f"Dice={sd['dice']:.3f}"
         axes[r_i, 2].text(
-            4,
-            img_size - 8,
+            5,
+            img_size - 10,
             tag,
             color="white",
-            fontsize=6.5,
-            bbox={"facecolor": "black", "alpha": 0.65, "pad": 1.5, "edgecolor": "none"},
+            fontsize=7.0,
+            bbox={"facecolor": "black", "alpha": 0.72, "pad": 1.6, "edgecolor": "none"},
         )
 
         for c_off, sk in enumerate(sig_cols):
@@ -120,12 +128,18 @@ def plot_predictions_grid(
             if r_i == 0:
                 axes[r_i, c_i].set_title(col_titles[c_i], fontsize=8.5, pad=6)
 
-    fig.subplots_adjust(wspace=0.06, hspace=0.08, bottom=0.10, top=0.92)
+    fig.subplots_adjust(wspace=0.05, hspace=0.08, left=0.09, right=0.99, bottom=0.09, top=0.94)
     for c_off, sk in enumerate(sig_cols):
         pos = axes[-1, 3 + c_off].get_position()
-        cax = fig.add_axes([pos.x0, 0.04, pos.width, 0.018])
+        pad_x = 0.07 * pos.width
+        cax = fig.add_axes([pos.x0 + pad_x, 0.045, pos.width - 2 * pad_x, 0.014])
         cb = fig.colorbar(ims_for_cbar[sk], cax=cax, orientation="horizontal")
-        cb.ax.tick_params(labelsize=7.0)
+        cb.ax.tick_params(labelsize=6.6)
+        cb.set_ticks([0.0, round(col_vmax[sk] / 2.0, 4 if col_vmax[sk] < 0.02 else 2), round(col_vmax[sk], 4 if col_vmax[sk] < 0.02 else 2)])
+        if col_vmax[sk] < 0.02:
+            cb.ax.set_xticklabels([f"{t:.4f}" if t > 0 else "0" for t in cb.get_ticks()])
+        else:
+            cb.ax.set_xticklabels([f"{t:.2f}" if t > 0 else "0" for t in cb.get_ticks()])
 
     prefix = Path(out_prefix)
     prefix.parent.mkdir(parents=True, exist_ok=True)

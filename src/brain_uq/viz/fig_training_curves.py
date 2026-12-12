@@ -20,8 +20,9 @@ def plot_training_curves(
     Eliminates the v1 early-stopping survival-bias artifact (Isu 6 / R10).
     """
     apply_ijist_style()
-    fig, (ax_loss, ax_dice) = plt.subplots(1, 2, figsize=(7.2, 3.2), dpi=300)
+    fig, (ax_loss, ax_dice) = plt.subplots(1, 2, figsize=(7.2, 3.15), dpi=300)
 
+    min_dice_seen = 1.0
     for v_idx, (variant, dfs) in enumerate(variant_histories.items()):
         if not dfs:
             continue
@@ -43,9 +44,11 @@ def plot_training_curves(
             )
             loss_mat[f_i, eps] = tr_l
             dice_mat[f_i, eps] = va_d
-            # Thin per-fold lines show individual stopping epochs transparently (no hidden divergence)
-            ax_loss.plot(eps, tr_l, color=color, alpha=0.22, linewidth=0.8)
-            ax_dice.plot(eps, va_d, color=color, alpha=0.22, linewidth=0.8)
+            if len(va_d) > 0:
+                min_dice_seen = min(min_dice_seen, float(np.nanmin(va_d)))
+            # Thin per-fold lines show individual stopping epochs transparently (1-indexed)
+            ax_loss.plot(eps + 1, tr_l, color=color, alpha=0.22, linewidth=0.8)
+            ax_dice.plot(eps + 1, va_d, color=color, alpha=0.22, linewidth=0.8)
 
         active = np.sum(~np.isnan(dice_mat), axis=0)
         valid_ep = np.where(active >= min(min_active_folds_for_mean, len(dfs)))[0]
@@ -53,20 +56,22 @@ def plot_training_curves(
             l_mean = np.nanmean(loss_mat[:, valid_ep], axis=0)
             d_mean = np.nanmean(dice_mat[:, valid_ep], axis=0)
             d_sd = np.nanstd(dice_mat[:, valid_ep], axis=0)
-            ep_tag = f"{label} (ep: {min(ep_counts)}-{max(ep_counts)})"
-            ax_loss.plot(valid_ep, l_mean, color=color, linewidth=1.8, label=ep_tag)
-            ax_dice.plot(valid_ep, d_mean, color=color, linewidth=1.8, label=label)
-            ax_dice.fill_between(valid_ep, d_mean - d_sd, d_mean + d_sd, color=color, alpha=0.14)
+            ep_tag = f"{label} ({min(ep_counts)}\u2013{max(ep_counts)} ep)"
+            ax_loss.plot(valid_ep + 1, l_mean, color=color, linewidth=1.7, label=ep_tag)
+            ax_dice.plot(valid_ep + 1, d_mean, color=color, linewidth=1.7, label=label)
+            ax_dice.fill_between(valid_ep + 1, d_mean - d_sd, d_mean + d_sd, color=color, alpha=0.14)
 
-    ax_loss.set_xlabel("Epoch (0-indexed)")
+    ax_loss.set_xlabel("Epoch")
     ax_loss.set_ylabel("Training Loss")
     ax_loss.set_title("(a) Training Loss (thin = individual folds)")
-    ax_loss.legend(frameon=False, loc="upper right")
+    ax_loss.legend(frameon=False, loc="upper right", fontsize=7.2)
 
-    ax_dice.set_xlabel("Epoch (0-indexed)")
+    ax_dice.set_xlabel("Epoch")
     ax_dice.set_ylabel("Validation Per-Image Dice")
-    ax_dice.set_title("(b) Validation Dice (mean ± SD where ≥ 3 folds active)")
-    ax_dice.set_ylim(0.0, 1.02)
+    ax_dice.set_title(r"(b) Validation Dice (mean $\pm$ SD, $\geq 3$ active folds)")
+    ymin = max(0.0, np.floor(min_dice_seen * 20.0) / 20.0 - 0.05)
+    ax_dice.set_ylim(ymin, 0.90)
+    ax_dice.legend(frameon=False, loc="lower right", fontsize=7.2)
 
     fig.tight_layout()
     prefix = Path(out_prefix)
